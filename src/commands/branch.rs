@@ -6,8 +6,13 @@ use crate::error::Result;
 use anyhow::Context;
 
 /// Execute branch command
-pub async fn execute(subcommand: BranchCommands) -> Result<()> {
+pub async fn execute(subcommand: BranchCommands, virtual_branch: Option<String>) -> Result<()> {
     let repo = Repository::discover().await.context("Failed to discover repository")?;
+    
+    // Set virtual branch if provided
+    if let Some(branch) = virtual_branch {
+        repo.set_virtual_branch(Some(branch));
+    }
 
     match subcommand {
         BranchCommands::List => list(&repo).await?,

@@ -251,11 +251,13 @@ giv/
 - Conflict visualization ✅
 - Undo/redo ✅
 
-### Phase 4: AI Integration (v0.4.0) - IN PROGRESS
+### Phase 4: Virtual Branches (v0.4.0) - ✅ COMPLETE
 
-- Session management ✅
-- Semantic merge 📋
-- AI-assisted resolution 📋
+- CLI `-b/--branch` parameter support ✅
+- Virtual branch commit isolation ✅
+- Cross-branch merge (`--source`) ✅
+- Branch commit history tracking ✅
+- Auto-create branch when specified ✅
 
 ---
 

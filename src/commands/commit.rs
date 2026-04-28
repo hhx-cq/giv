@@ -5,8 +5,13 @@ use anyhow::Context;
 use crate::error::Result;
 
 /// Execute commit command
-pub async fn execute(message: String) -> Result<()> {
+pub async fn execute(message: String, virtual_branch: Option<String>) -> Result<()> {
     let repo = Repository::discover().await.context("Failed to discover repository")?;
+    
+    // Set virtual branch if provided
+    if let Some(branch) = virtual_branch {
+        repo.set_virtual_branch(Some(branch));
+    }
 
     repo.stage_all().await.context("Failed to stage changes")?;
 

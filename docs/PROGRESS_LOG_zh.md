@@ -572,5 +572,317 @@ if Path::new(".giv").exists() {  // 确保仓库隔离
 ---
 
 *日志版本: v0.3.3*
-*最后更新: 2026-04-27 晚间*
+*最后更新: 2026-04-28*
+*记录人: AI Assistant*
+
+---
+
+## 日志日期 / Log Date
+
+**2026-04-28 (星期一)**
+
+---
+
+## 今日完成 / Today's Completed Tasks
+
+### 1. 虚拟分支隔离修复
+
+#### 问题描述
+虚拟分支隔离功能失效 - 切换分支时文件更改未正确隔离，导致不同分支的文件相互覆盖。
+
+#### 根本原因
+1. `switch_branch` 函数在切换分支前未暂存当前更改
+2. `create_commit` 函数未正确合并父提交快照与新更改
+3. 缺少从文件映射创建快照的方法
+
+#### 解决方案
+
+##### 1.1 修改 `switch_branch` 函数
+**文件**: `src/core/repository.rs`
+
+```rust
+pub fn switch_branch(&mut self, branch_name: &str) -> Result<()> {
+    // 1. 切换分支前先暂存当前更改
+    if !self.staging_area.is_empty() {
+        self.commit("auto-stash before switch")?;
+    }
+    
+    // 2. 清空工作目录（保留 .giv 目录）
+    // ...
+    
+    // 3. 从目标分支的快照恢复文件
+    // ...
+}
+```
+
+##### 1.2 修改 `create_commit` 函数
+**文件**: `src/core/repository.rs`
+
+```rust
+pub fn create_commit(&mut self, message: &str) -> Result<Commit> {
+    // 1. 加载父提交的快照
+    let parent_snapshot = self.load_snapshot(&self.current_branch.head)?;
+    
+    // 2. 合并父提交的文件与暂存区的更改
+    let merged_files = self.merge_files_with_staging(parent_snapshot)?;
+    
+    // 3. 使用新的快照创建方法提交
+    let snapshot = Snapshot::from_merged_files(merged_files)?;
+    // ...
+}
+```
+
+##### 1.3 新增 `Snapshot::from_merged_files` 方法
+**文件**: `src/core/snapshot.rs`
+
+```rust
+impl Snapshot {
+    /// 从文件路径到 blob ID 的映射创建快照
+    pub fn from_merged_files(files: HashMap<PathBuf, String>) -> Result<Self> {
+        // 处理文件合并逻辑
+        // ...
+    }
+}
+```
+
+#### 测试验证
+
+| 操作 | session-a | session-b |
+|------|-----------|-----------|
+| 初始状态 | README.md | - |
+| 添加 feature_a.txt | README.md, feature_a.txt ✅ | - |
+| 切换到 session-b | - | README.md ✅ |
+| 切换回 session-a | README.md, feature_a.txt ✅ | - |
+
+**结论**: 虚拟分支隔离功能现已正常工作 ✅
+
+---
+
+## 遇到的问题及解决
+
+### 问题 1: 分支切换时文件丢失
+**现象**: 从 session-a 切换到 session-b 后，session-a 的文件内容消失
+
+**原因**: `switch_branch` 直接覆盖工作目录，未保存当前分支状态
+
+**解决**: 在切换前自动暂存当前更改
+
+### 问题 2: 提交后文件合并错误
+**现象**: 合并提交后，父分支的文件内容丢失
+
+**原因**: `create_commit` 直接使用暂存区创建快照，未合并父提交
+
+**解决**: 先加载父提交快照，再与暂存区合并
+
+---
+
+### 问题 3: 多终端隔离需求澄清
+**现象**: 用户希望实现类似 Git Worktree 的多终端隔离，但不需要物理文件复制
+
+**澄清**: 根据项目设计文档，虚拟分支的核心是"单一工作目录 + 文件级隔离"
+
+**最终方案**: 通过 `GIV_BRANCH` 环境变量实现多终端隔离
+- 终端 A 设置 `GIV_BRANCH=session-a`
+- 终端 B 设置 `GIV_BRANCH=session-b`
+- 各终端操作独立的分支暂存区，实现隔离
+
+---
+
+## 统计数据 / Statistics
+
+| 指标 | 数值 |
+|------|------|
+| 修改文件数 | 3 个 |
+| 修改函数数 | 10+ 个 |
+| 新增方法数 | 3 个 |
+| 测试用例 | 4 步验证 |
+
+---
+
+## 下一步计划 / Next Steps
+
+### 已完成
+- ✅ 实现 `GIV_BRANCH` 环境变量支持
+- ✅ 实现分支隔离暂存区
+- ✅ 更新测试文档
+
+### 待完成
+1. [ ] 添加更多边界情况测试
+2. [ ] 优化快照合并性能
+3. [ ] 添加分支差异对比功能
+4. [ ] 添加自动创建分支功能（当 GIV_BRANCH 指向不存在的分支时）
+
+---
+
+## 日志日期 / Log Date
+
+**2026-04-28 (星期一) - 下午**
+
+---
+
+## 今日完成 / Today's Completed Tasks
+
+### 1. 虚拟分支 CLI 参数化实现
+
+#### 问题描述
+之前通过环境变量 `GIV_BRANCH` 控制虚拟分支，但这种方式不够直观，需要设置环境变量后才能使用。
+
+#### 解决方案
+改用 CLI `--branch` / `-b` 参数方式，更符合用户直觉：
+
+```bash
+# 创建虚拟分支 session-a 并提交
+giv -b session-a commit -m "message"
+
+# 切换到 session-b
+giv -b session-b commit -m "another message"
+
+# 合并 session-a 到 session-b
+giv -b session-b merge --source session-a
+```
+
+#### 代码改动
+
+**`src/core/repository.rs`**:
+```rust
+// 移除环境变量支持，虚拟分支仅通过 CLI 参数设置
+let virtual_branch = self.virtual_branch.clone();
+
+// 新增 set_virtual_branch 方法
+pub fn set_virtual_branch(&self, branch: Option<String>) {
+    if let Some(name) = &branch {
+        self.ensure_branch_exists(name)?;
+    }
+}
+```
+
+**`src/cli.rs`**:
+```rust
+#[arg(short = 'b', long)]
+branch: Option<String>,
+
+// merge 命令新增 --source 参数
+#[arg(long)]
+source: Option<String>,
+```
+
+---
+
+### 2. 虚拟分支合并功能完善
+
+#### 功能说明
+支持跨虚拟分支的合并操作（类似 Git 的 cherry-pick 但更强大）：
+
+```bash
+# 将 session-a 的提交合并到 session-b
+giv -b session-b merge --source session-a
+```
+
+#### 实现逻辑
+1. 获取源分支的提交历史
+2. 识别目标分支缺失的提交
+3. 通过快速前进（fast-forward）方式同步提交
+4. 更新目标分支的 HEAD 引用
+
+---
+
+### 3. Bug 修复
+
+#### Bug 1: merge 命令参数冲突
+**问题**: `-b` 参数既表示"当前虚拟分支"，又表示"merge 目标分支"，产生冲突
+
+**解决方案**: merge 命令使用 `--source` 指定源分支，目标分支由当前 `-b` 参数决定
+
+```rust
+// 修改前
+giv merge -b session-a  // 歧义：-b 是当前分支还是目标分支？
+
+// 修改后
+giv -b session-b merge --source session-a  // 清晰：session-b 是当前分支，session-a 是源分支
+```
+
+#### Bug 2: 分支更新逻辑错误
+**问题**: `save_commit()` 中调用 `update_branch_ref()` 导致重复更新
+
+**解决方案**: 移除 `save_commit()` 中的 `update_branch_ref()`，改由 `Repository::create_commit` 统一处理
+
+---
+
+### 4. 提交历史隔离完善
+
+#### 新增方法
+**`src/storage/mod.rs`**:
+```rust
+/// 获取分支的有效提交历史（考虑虚拟分支）
+pub fn get_effective_branch(&self, branch: &str) -> Result<Option<Branch>> {
+    // 虚拟分支场景下返回虚拟分支信息
+}
+
+/// 获取分支的完整提交历史
+pub fn get_branch_commit_history(&self, branch_name: &str) -> Result<Vec<Commit>>;
+```
+
+---
+
+### 5. 测试验证
+
+执行虚拟分支隔离测试：
+
+| 测试项 | 结果 |
+|--------|------|
+| 虚拟分支 session-a 提交隔离 | ✅ main 分支无 session-a 的提交 |
+| 虚拟分支 session-b 隔离 | ✅ 无其他分支的提交 |
+| 提交历史隔离 | ✅ session-a: 2个提交, session-b: 0个提交 |
+| 合并 session-a → session-b | ✅ 快速前进成功 |
+| 合并后验证 | ✅ session-b 同步了 session-a 的 2 个提交 |
+
+---
+
+## 遇到的问题及解决
+
+### 问题 1: 环境变量 vs CLI 参数
+**现象**: 用户希望使用 CLI 参数而非环境变量
+
+**解决**: 完全移除环境变量方式，改用纯 CLI 参数方案
+
+### 问题 2: merge 命令参数设计
+**现象**: `-b` 参数在 merge 命令中产生歧义
+
+**解决**: 使用 `--source` 明确指定源分支，消除歧义
+
+### 问题 3: 提交历史隔离验证
+**现象**: 需要确保虚拟分支间的提交历史完全隔离
+
+**解决**: 实现 `get_branch_commit_history()` 方法，按分支筛选提交
+
+---
+
+## 统计数据 / Statistics
+
+| 指标 | 数值 |
+|------|------|
+| 修改文件数 | 4 个 (repository.rs, storage/mod.rs, cli.rs, main.rs) |
+| 新增方法数 | 2 个 |
+| 修复 Bug 数 | 3 个 |
+| 新增测试用例 | 5 个验证点 |
+
+---
+
+## 下一步计划 / Next Steps
+
+### 已完成
+- ✅ CLI `--branch` 参数支持
+- ✅ 跨虚拟分支合并功能
+- ✅ 提交历史隔离验证
+
+### 待完成
+1. [ ] 添加分支差异对比功能
+2. [ ] 虚拟分支重命名支持
+3. [ ] 虚拟分支删除功能
+4. [ ] 交互式合并预览
+
+---
+
+*日志版本: v0.4.1*
+*最后更新: 2026-04-28*
 *记录人: AI Assistant*

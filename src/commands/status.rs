@@ -5,8 +5,13 @@ use anyhow::Context;
 use crate::error::Result;
 
 /// Execute status command
-pub async fn execute() -> Result<()> {
+pub async fn execute(virtual_branch: Option<String>) -> Result<()> {
     let repo = Repository::discover().await.context("Failed to discover repository")?;
+    
+    // Set virtual branch if provided
+    if let Some(branch) = virtual_branch {
+        repo.set_virtual_branch(Some(branch));
+    }
 
     let current_branch = repo.get_current_branch().await?;
     let staged = repo.get_staged_files().await?;

@@ -12,6 +12,11 @@ use clap::{Parser, Subcommand};
     long_about = None
 )]
 pub struct Cli {
+    /// Use a virtual branch for isolation (enables multi-terminal isolation)
+    /// Example: giv -b session-a status
+    #[arg(short = 'b', long = "branch", global = true, alias = "virtual-branch")]
+    pub branch: Option<String>,
+
     #[command(subcommand)]
     pub command: Commands,
 }
@@ -50,7 +55,8 @@ pub enum Commands {
     /// Merge branches
     Merge {
         /// Branch to merge from (positional argument)
-        branch: String,
+        #[arg(short = 's', long = "source")]
+        source: String,
 
         /// Target branch to merge into
         #[arg(long)]

@@ -8,7 +8,12 @@ use crate::error::Result;
 fn get_working_directory() -> std::path::PathBuf {
     // First try standard current_dir
     if let Ok(cwd) = std::env::current_dir() {
-        // Check if cwd contains typical project files (Cargo.toml, package.json, etc.)
+        // FIRST: Check if .giv exists at current directory (highest priority)
+        if cwd.join(".giv").is_dir() {
+            return cwd;
+        }
+
+        // SECOND: Check if cwd contains typical project files (Cargo.toml, package.json, etc.)
         let has_project = cwd.join("Cargo.toml").exists()
             || cwd.join("package.json").exists()
             || cwd.join(".git").exists()
@@ -18,7 +23,7 @@ fn get_working_directory() -> std::path::PathBuf {
             return cwd;
         }
 
-        // Try parent directories for a valid project root
+        // THIRD: Try parent directories for a valid project root
         let mut current = cwd.as_path();
         while let Some(parent) = current.parent() {
             let parent_path = std::path::PathBuf::from(parent);
@@ -33,7 +38,7 @@ fn get_working_directory() -> std::path::PathBuf {
             current = parent;
         }
 
-        // Return cwd even if no project files found
+        // FOURTH: Return cwd as-is
         return cwd;
     }
 

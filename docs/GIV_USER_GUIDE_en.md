@@ -9,7 +9,7 @@
 3. [Branch Operations](#3-branch-operations)
 4. [Merge Operations](#4-merge-operations)
 5. [Conflict Resolution](#5-conflict-resolution)
-6. [AI Session Management](#6-ai-session-management)
+6. [Virtual Branches](#6-virtual-branches)
 7. [Undo and Redo](#7-undo-and-redo)
 
 ---
@@ -211,38 +211,53 @@ Source branch content
 
 ---
 
-## 6. AI Session Management / AI 会话管理
+## 6. Virtual Branches / 虚拟分支
 
-### 6.1 Create AI Session / 创建 AI 会话
+### 6.1 Virtual Branch Concept / 虚拟分支概念
 
-```bash
-# Create new AI session
-giv ai new "Implement login feature"
+Virtual branches enable file-level isolation without creating real Git branches. Each virtual branch maintains independent commit history and working directory state.
 
-# Create based on specified branch
-giv ai new "Bug fix" --base main
-```
-
-### 6.2 List Sessions / 列出会话
+### 6.2 Using Virtual Branches / 使用虚拟分支
 
 ```bash
-# View all AI sessions
-giv ai list
+# Specify virtual branch with -b/--branch flag
+giv -b session-a commit -m "Add feature A"
+
+# View status in specific virtual branch
+giv -b session-a status
+
+# View log for virtual branch
+giv -b session-a log
 ```
 
-### 6.3 Submit Session / 提交会话
+### 6.3 Cross-branch Merge / 跨分支合并
 
 ```bash
-# Submit changes from session
-giv ai submit session-id -m "Implemented login feature"
+# In session-b, merge commits from session-a
+giv -b session-b merge --source session-a
 ```
 
-### 6.4 Abort Session / 中止会话
+### 6.4 Virtual Branch Workflow / 虚拟分支工作流
 
 ```bash
-# Abort and discard changes in session
-giv ai abort session-id
+# Terminal 1: Work on session-a
+giv -b session-a add feature_a.txt
+giv -b session-a commit -m "Add feature A"
+
+# Terminal 2: Work on session-b (isolated)
+giv -b session-b add feature_b.txt
+giv -b session-b commit -m "Add feature B"
+
+# Merge session-a into session-b
+giv -b session-b merge --source session-a
 ```
+
+### 6.5 Branch Isolation / 分支隔离
+
+Each virtual branch maintains:
+- **Independent staging area**: Files added in one branch don't appear in others
+- **Separate commit history**: Each branch has its own commit chain
+- **File-level isolation**: Different branches can modify different parts of the same file
 
 ---
 
@@ -279,6 +294,12 @@ giv --help
 giv <command> --help
 ```
 
+### Q: How to use virtual branches?
+Use the `-b` or `--branch` flag to specify which virtual branch to use:
+```bash
+giv -b session-a commit -m "message"
+```
+
 ### Q: Is Giv Git-compatible?
 Yes, Giv provides a Git compatibility layer for importing and exporting standard Git repositories.
 
@@ -305,9 +326,17 @@ Giv uses virtual branch technology, branch switching is instantaneous with no di
 | `giv abort` | Abort merge |
 | `giv undo` | Undo operation |
 | `giv redo` | Redo operation |
-| `giv ai new <desc>` | Create AI session |
+| `giv -b <name> <cmd>` | Use virtual branch |
+
+### Virtual Branch Examples
+
+| Command | Description |
+|---------|-------------|
+| `giv -b session-a status` | View status in session-a |
+| `giv -b session-a commit -m "msg"` | Commit to session-a |
+| `giv -b session-b merge --source session-a` | Merge session-a into session-b |
 
 ---
 
-*Document Version: v0.3.0*
-*Last Updated: 2026-04-24*
+*Document Version: v0.4.0*
+*Last Updated: 2026-04-28*

@@ -133,6 +133,44 @@ impl Snapshot {
         })
     }
 
+    /// Create a snapshot from a map of file paths to blob hashes (already merged)
+    pub async fn from_merged_files(
+        object_store: &ObjectStore,
+        file_map: HashMap<String, String>,
+        parent_id: Option<String>,
+    ) -> Result<Self> {
+        let mut files = Vec::new();
+        let mut all_entries = Vec::new();
+
+        for (path_str, blob_id) in &file_map {
+            let path = PathBuf::from(path_str);
+
+            files.push(FileEntry {
+                path: path.clone(),
+                blob_id: blob_id.clone(),
+                mode: 0o100644,
+            });
+
+            all_entries.push(TreeEntry {
+                name: path.file_name().unwrap_or_default().to_string_lossy().to_string(),
+                hash: blob_id.clone(),
+                entry_type: 'B',
+            });
+        }
+
+        // Build tree structure
+        let tree = Object::tree(all_entries);
+        let tree_hash = object_store.store(tree).await?;
+
+        Ok(Self {
+            id: tree_hash.clone(),
+            files,
+            root_tree: tree_hash,
+            parent: parent_id,
+            timestamp: chrono::Utc::now(),
+        })
+    }
+
     /// Get file content by path
     pub async fn get_file(&self, object_store: &ObjectStore, path: &Path) -> Result<Option<Vec<u8>>> {
         for file in &self.files {

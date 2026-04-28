@@ -22,6 +22,15 @@ use crate::cli::Cli;
 use crate::commands::{branch, commit, init, merge, session, status, log};
 use crate::core::repository::Repository;
 
+/// Discover repository and optionally set virtual branch from CLI args
+async fn discover_repo(branch_arg: Option<String>) -> Result<Repository> {
+    let repo = Repository::discover().await?;
+    if let Some(branch) = branch_arg {
+        repo.set_virtual_branch(Some(branch));
+    }
+    Ok(repo)
+}
+
 /// Main entry point for the Giv CLI
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -33,41 +42,43 @@ async fn main() -> Result<()> {
 
     // Parse CLI arguments
     let cli = Cli::parse();
+    let virtual_branch = cli.branch.clone();
 
     // Execute command
     match cli.command {
         cli::Commands::Init { path } => init::execute(path).await?,
-        cli::Commands::Branch { subcommand } => branch::execute(subcommand).await?,
-        cli::Commands::Diff { branch1, branch2 } => merge::execute(&branch1, &branch2).await?,
-        cli::Commands::Commit { message } => commit::execute(message).await?,
-        cli::Commands::Merge { branch: source, into, show_conflicts, resolve } => {
-            let target = into.unwrap_or_else(|| "main".to_string());
+        cli::Commands::Branch { subcommand } => branch::execute(subcommand, virtual_branch).await?,
+        cli::Commands::Diff { branch1, branch2 } => merge::execute(&branch1, &branch2, virtual_branch.clone()).await?,
+        cli::Commands::Commit { message } => commit::execute(message, virtual_branch).await?,
+        cli::Commands::Merge { source, into, show_conflicts, resolve } => {
+            // Use virtual branch as target if specified, otherwise use --into or default to main
+            let target = into.clone().unwrap_or_else(|| virtual_branch.clone().unwrap_or_else(|| "main".to_string()));
             if show_conflicts {
-                merge::show_conflicts(&source, &target).await?;
+                merge::show_conflicts(&source, &target, virtual_branch.clone()).await?;
             } else if let Some(file) = resolve {
-                merge::resolve_conflict(&file, merge::ConflictResolution::Ours).await?;
+                merge::resolve_conflict(&file, merge::ConflictResolution::Ours, virtual_branch.clone()).await?;
             } else {
-                let result = merge::merge(&source, &target).await?;
+                let result = merge::merge(&source, &target, virtual_branch.clone()).await?;
                 merge::visualize_merge_result(&result);
             }
         }
         cli::Commands::Conflict { source, target } => {
-            merge::show_conflicts(&source, &target).await?;
+            merge::show_conflicts(&source, &target, virtual_branch.clone()).await?;
         }
         cli::Commands::Abort => {
-            merge::abort_merge().await?;
+            merge::abort_merge(virtual_branch.clone()).await?;
         }
         cli::Commands::Undo => {
-            let repo = Repository::discover().await?;
+            let repo = discover_repo(virtual_branch).await?;
             repo.undo().await?;
         }
         cli::Commands::Redo => {
-            let repo = Repository::discover().await?;
+            let repo = discover_repo(virtual_branch).await?;
             repo.redo().await?;
         }
-        cli::Commands::Ai { subcommand } => session::execute(subcommand).await?,
-        cli::Commands::Status => status::execute().await?,
-        cli::Commands::Log { limit } => log::execute(limit).await?,
+        cli::Commands::Ai { subcommand } => session::execute(subcommand, virtual_branch).await?,
+        cli::Commands::Status => status::execute(virtual_branch).await?,
+        cli::Commands::Log { limit } => log::execute(limit, virtual_branch).await?,
     }
 
     Ok(())

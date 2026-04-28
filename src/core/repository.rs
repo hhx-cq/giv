@@ -13,7 +13,7 @@ use crate::storage::RepoStore;
 use chrono::Utc;
 use sha2::{Digest, Sha256};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use walkdir::WalkDir;
@@ -122,7 +122,11 @@ pub struct Repository {
 
 /// Internal repository state
 struct RepositoryInner {
+    /// Current branch (logical/virtual branch context)
     current_branch: String,
+    /// Virtual branch context (for multi-terminal isolation)
+    /// When set, commands operate on this branch instead of current_branch
+    virtual_branch: Option<String>,
     /// Operation history for undo/redo
     history: Vec<Operation>,
     history_index: usize,
@@ -283,6 +287,10 @@ impl Repository {
         let snapshot_path = giv_path.join("snapshots");
         let snapshot_manager = SnapshotManager::new(snapshot_path);
 
+        // Virtual branch is now set exclusively via CLI --branch argument
+        // No environment variable support (removed for simplification)
+        let virtual_branch = None;
+
         Ok(Self {
             path: path.to_path_buf(),
             store: Arc::new(store),
@@ -290,6 +298,7 @@ impl Repository {
             snapshot_manager: Arc::new(snapshot_manager),
             inner: Arc::new(parking_lot::RwLock::new(RepositoryInner {
                 current_branch,
+                virtual_branch,
                 history: history_state.history,
                 history_index: history_state.history_index,
                 merge_state,
@@ -339,6 +348,7 @@ impl Repository {
             snapshot_manager: Arc::new(snapshot_manager),
             inner: Arc::new(parking_lot::RwLock::new(RepositoryInner {
                 current_branch: "main".to_string(),
+                virtual_branch: None,
                 history: Vec::new(),
                 history_index: 0,
                 merge_state: None,
@@ -354,6 +364,46 @@ impl Repository {
     /// Get current branch name
     pub async fn get_current_branch(&self) -> Result<String> {
         Ok(self.inner.read().current_branch.clone())
+    }
+
+    /// Get the effective branch context (virtual branch takes precedence)
+    /// This is the branch that commands will operate on
+    pub async fn get_effective_branch(&self) -> Result<String> {
+        let inner = self.inner.read();
+        Ok(inner.virtual_branch.clone().unwrap_or_else(|| inner.current_branch.clone()))
+    }
+
+    /// Get the virtual branch context (if set via --branch or GIV_BRANCH)
+    pub async fn get_virtual_branch(&self) -> Result<Option<String>> {
+        Ok(self.inner.read().virtual_branch.clone())
+    }
+
+    /// Set the virtual branch context (from CLI --branch argument)
+    /// Automatically creates the branch if it doesn't exist
+    pub fn set_virtual_branch(&self, branch: Option<String>) {
+        if let Some(ref branch_name) = branch {
+            if !branch_name.is_empty() {
+                // Check if branch exists, create if not
+                if self.repo_store.load_branch(branch_name).is_err() {
+                    // Branch doesn't exist, create it based on current branch
+                    let current = self.inner.read().current_branch.clone();
+                    let current_branch = self.repo_store.load_branch(&current).ok();
+                    let head = current_branch.and_then(|b| b.head.clone());
+                    
+                    let new_branch = Branch {
+                        name: branch_name.clone(),
+                        head,
+                        created_at: Utc::now(),
+                        is_current: false,
+                        parent: Some(current),
+                    };
+                    let _ = self.repo_store.save_branch(&new_branch);
+                }
+            }
+        }
+        
+        let mut inner = self.inner.write();
+        inner.virtual_branch = branch.filter(|b| !b.is_empty());
     }
 
     /// List all branches
@@ -407,7 +457,7 @@ impl Repository {
         Ok(())
     }
 
-    /// Switch to a branch
+    /// Switch to a branch and update the working directory
     pub async fn switch_branch(&self, name: &str) -> Result<()> {
         let branches = self.repo_store.list_branches()?;
 
@@ -416,14 +466,94 @@ impl Repository {
         }
 
         let from = self.get_current_branch().await?;
+
+        // Stage all current changes before switching
+        self.stage_all().await?;
+
+        // Clear the working directory (except .giv)
+        self.clear_working_directory().await?;
+
+        // Update the current branch
         self.repo_store.set_current_branch(name)?;
         self.inner.write().current_branch = name.to_string();
+
+        // Load and restore the target branch's snapshot
+        let commits = self.get_branch_commits(name).await?;
+        if let Some(head) = commits.first() {
+            if let Ok(Some(snapshot)) = self.repo_store.load_snapshot(&head.id) {
+                self.restore_snapshot(&snapshot).await?;
+            }
+        }
+        // If no commits, leave working directory empty (clean slate)
 
         // Record operation for undo
         self.record_operation(Operation::SwitchBranch {
             from,
             to: name.to_string(),
         });
+
+        Ok(())
+    }
+
+    /// Clear all files from the working directory except .giv
+    async fn clear_working_directory(&self) -> Result<()> {
+        let working_dir = &self.path;
+        let giv_dir = working_dir.join(".giv");
+
+        // Walk through all entries in the working directory
+        for entry in std::fs::read_dir(working_dir)? {
+            let entry = entry?;
+            let path = entry.path();
+
+            // Skip .giv directory
+            if path == giv_dir {
+                continue;
+            }
+
+            // Remove file or directory
+            if path.is_dir() {
+                Self::remove_dir_all(&path)?;
+            } else {
+                std::fs::remove_file(&path)?;
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Remove a directory and all its contents
+    fn remove_dir_all(path: &Path) -> Result<()> {
+        if path.is_dir() {
+            for entry in std::fs::read_dir(path)? {
+                let entry = entry?;
+                let entry_path = entry.path();
+                if entry_path.is_dir() {
+                    Self::remove_dir_all(&entry_path)?;
+                } else {
+                    std::fs::remove_file(&entry_path)?;
+                }
+            }
+            std::fs::remove_dir(path)?;
+        }
+        Ok(())
+    }
+
+    /// Restore a snapshot to the working directory
+    async fn restore_snapshot(&self, snapshot: &Snapshot) -> Result<()> {
+        for file_entry in &snapshot.files {
+            let file_path = self.path.join(&file_entry.path);
+
+            // Create parent directories if needed
+            if let Some(parent) = file_path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+
+            // Get file content from object store
+            let obj = self.store.get(&file_entry.blob_id).await?;
+            if let Some(content) = obj.as_blob() {
+                std::fs::write(&file_path, content)?;
+            }
+        }
 
         Ok(())
     }
@@ -542,7 +672,8 @@ impl Repository {
             }
         }
 
-        let staged = self.repo_store.load_staging()?;
+        // For virtual branch isolation, load branch-specific staging
+        let staged = self.repo_store.load_branch_staging(branch_name)?;
         let snapshot = Snapshot::from_staged(&*self.store, &staged, None).await?;
         Ok(Some(snapshot))
     }
@@ -554,9 +685,9 @@ impl Repository {
 
     /// Diff working directory with last commit
     pub async fn diff_working_directory(&self) -> Result<Vec<FileChange>> {
-        let current = self.get_current_branch().await?;
-        let staged = self.repo_store.load_staging()?;
-        let branch = self.repo_store.load_branch(&current).ok();
+        let effective_branch = self.get_effective_branch().await?;
+        let staged = self.repo_store.load_branch_staging(&effective_branch)?;
+        let branch = self.repo_store.load_branch(&effective_branch).ok();
 
         if let Some(b) = branch {
             if let Some(head) = &b.head {
@@ -609,9 +740,11 @@ impl Repository {
 
     /// Stage all changes
     pub async fn stage_all(&self) -> Result<()> {
-        let mut staged: HashMap<String, crate::storage::StagedFile> = self.repo_store.load_staging()?;
-        let current = self.get_current_branch().await?;
-        let branch = self.repo_store.load_branch(&current).ok();
+        // Use branch-specific staging for virtual branch isolation
+        let effective_branch = self.get_effective_branch().await?;
+        let mut staged: HashMap<String, crate::storage::StagedFile> = 
+            self.repo_store.load_branch_staging(&effective_branch)?;
+        let branch = self.repo_store.load_branch(&effective_branch).ok();
 
         // Load gitignore patterns
         let gitignore = GitIgnore::from_directory(&self.path);
@@ -627,6 +760,22 @@ impl Repository {
             }
         }
 
+        // For virtual branch isolation: track files owned by other branches
+        // Only stage files that belong to this branch or are new
+        let all_branches = self.repo_store.list_branches()?;
+        let mut files_owned_by_others: HashSet<String> = HashSet::new();
+        for b in &all_branches {
+            if b.name != effective_branch {
+                if let Some(head) = &b.head {
+                    if let Ok(Some(snapshot)) = self.repo_store.load_snapshot(head) {
+                        for file in &snapshot.files {
+                            files_owned_by_others.insert(file.path.to_string_lossy().to_string());
+                        }
+                    }
+                }
+            }
+        }
+        
         for entry in WalkDir::new(&self.path)
             .follow_links(false)
             .into_iter()
@@ -643,15 +792,23 @@ impl Repository {
                     .unwrap_or(path)
                     .to_path_buf();
 
+                let path_str = relative.to_string_lossy().to_string();
+
                 // Skip files matching gitignore patterns
                 if gitignore.should_ignore(&relative, &self.path) {
                     continue;
                 }
 
+                // Virtual branch isolation: skip files owned by other branches
+                // (unless this branch already has this file in its history)
+                if files_owned_by_others.contains(&path_str) {
+                    if !previous_files.contains_key(&relative) {
+                        continue; // File belongs to another branch
+                    }
+                }
+
                 let content = std::fs::read(path)?;
                 let blob_hash = self.store.store_blob(content).await?;
-
-                let path_str = relative.to_string_lossy().to_string();
 
                 let status = if let Some(old_hash) = previous_files.get(&relative) {
                     if *old_hash == blob_hash {
@@ -670,20 +827,23 @@ impl Repository {
                 });
             }
         }
-
-        self.repo_store.save_staging(&staged)?;
+        
+        // Save to branch-specific staging
+        self.repo_store.save_branch_staging(&effective_branch, &staged)?;
         Ok(())
     }
 
     /// Get staged files
     pub async fn get_staged_files(&self) -> Result<Vec<PathBuf>> {
-        let staged = self.repo_store.load_staging()?;
+        let effective_branch = self.get_effective_branch().await?;
+        let staged = self.repo_store.load_branch_staging(&effective_branch)?;
         Ok(staged.values().map(|f| f.path.clone()).collect())
     }
 
     /// Get modified files
     pub async fn get_modified_files(&self) -> Result<Vec<PathBuf>> {
-        let staged = self.repo_store.load_staging()?;
+        let effective_branch = self.get_effective_branch().await?;
+        let staged = self.repo_store.load_branch_staging(&effective_branch)?;
         let gitignore = GitIgnore::from_directory(&self.path);
         let mut modified = Vec::new();
 
@@ -726,7 +886,8 @@ impl Repository {
 
     /// Get untracked files
     pub async fn get_untracked_files(&self) -> Result<Vec<PathBuf>> {
-        let staged = self.repo_store.load_staging()?;
+        let effective_branch = self.get_effective_branch().await?;
+        let staged = self.repo_store.load_branch_staging(&effective_branch)?;
         let gitignore = GitIgnore::from_directory(&self.path);
         let mut untracked = Vec::new();
 
@@ -764,34 +925,59 @@ impl Repository {
 
     /// Create a commit
     pub async fn create_commit(&self, message: &str) -> Result<Commit> {
-        let staged = self.repo_store.load_staging()?;
+        // Use branch-specific staging for virtual branch isolation
+        let effective_branch = self.get_effective_branch().await?;
+        let staged = self.repo_store.load_branch_staging(&effective_branch)?;
 
         if staged.is_empty() {
             anyhow::bail!("Nothing to commit.");
         }
 
-        let current = self.get_current_branch().await?;
-        let mut branch = self.repo_store.load_branch(&current).ok();
-        let parent = branch.as_ref().and_then(|b| b.head.clone());
+        let mut branch = self.repo_store.load_branch(&effective_branch).ok();
+        let parent_commit_id = branch.as_ref().and_then(|b| b.head.clone());
+        
+        // Load parent snapshot to merge with staged files
+        let mut file_map: HashMap<String, String> = HashMap::new();
+        if let Some(ref pid) = parent_commit_id {
+            if let Ok(Some(parent_snapshot)) = self.get_commit_snapshot(pid).await {
+                for file in parent_snapshot.files {
+                    file_map.insert(file.path.to_string_lossy().to_string(), file.blob_id);
+                }
+            }
+        }
 
-        let snapshot = Snapshot::from_staged(&*self.store, &staged, parent.clone()).await?;
+        // Apply staged changes (overwrite parent files)
+        for (path_str, staged_file) in &staged {
+            match staged_file.status {
+                crate::storage::StagedStatus::Deleted => {
+                    file_map.remove(path_str);
+                }
+                _ => {
+                    file_map.insert(path_str.clone(), staged_file.blob_hash.clone());
+                }
+            }
+        }
+
+        // Create snapshot with merged files
+        let snapshot = Snapshot::from_merged_files(&*self.store, file_map, parent_commit_id.clone()).await?;
 
         let commit = Commit {
             id: self.generate_commit_id(message),
             message: message.to_string(),
             author: "user".to_string(),
             timestamp: Utc::now(),
-            parents: parent.map(|p| vec![p]).unwrap_or_default(),
+            parents: parent_commit_id.map(|p| vec![p]).unwrap_or_default(),
             tree_id: Some(snapshot.id.clone()),
         };
 
         self.repo_store.save_commit(&commit)?;
         self.repo_store.save_snapshot(&commit.id, &snapshot)?;
-        self.repo_store.save_staging(&HashMap::new())?;
+        // Clear branch-specific staging after commit
+        self.repo_store.clear_branch_staging(&effective_branch)?;
 
         // Update branch head
         let mut updated_branch = branch.take().unwrap_or_else(|| Branch {
-            name: current.clone(),
+            name: effective_branch.clone(),
             head: None,
             created_at: Utc::now(),
             is_current: true,
@@ -803,7 +989,7 @@ impl Repository {
         // Record operation for undo
         self.record_operation(Operation::Commit {
             id: commit.id.clone(),
-            branch: current,
+            branch: effective_branch.clone(),
             message: message.to_string(),
         });
 
@@ -819,8 +1005,11 @@ impl Repository {
     }
 
     /// Get commit history
+    /// Uses effective branch (virtual branch if set, otherwise current branch)
+    /// This ensures virtual branch isolation for commit history
     pub async fn get_commit_history(&self, limit: usize) -> Result<Vec<Commit>> {
-        self.repo_store.get_commit_history(limit)
+        let effective_branch = self.get_effective_branch().await?;
+        self.repo_store.get_branch_commit_history(&effective_branch, limit)
     }
 
     /// Create AI session
@@ -843,7 +1032,8 @@ impl Repository {
         self.switch_branch(&session.branch_name).await?;
         self.repo_store.save_session(&session)?;
 
-        let staged = self.repo_store.load_staging()?;
+        // Use branch-specific staging for the session's branch
+        let staged = self.repo_store.load_branch_staging(&session.branch_name)?;
         if !staged.is_empty() {
             self.create_commit(message).await?;
         }
@@ -878,6 +1068,8 @@ impl Repository {
 
         let source_head = source_branch.head.clone();
         let target_head = target_branch.head.clone();
+        
+        // merge debug output removed
 
         match (&source_head, &target_head) {
             (None, _) => {
@@ -939,7 +1131,33 @@ impl Repository {
                         ).await?;
 
                         if conflicts.is_empty() {
-                            // Auto-merge successful - create merge commit
+                            // Auto-merge successful - save merged files to staging first
+                            let effective_branch = self.get_effective_branch().await?;
+                            
+                            // Start with target branch's files
+                            let mut staging: HashMap<String, crate::storage::StagedFile> = HashMap::new();
+                            if let Ok(Some(target_snapshot)) = self.repo_store.load_snapshot(tgt) {
+                                for file in target_snapshot.files {
+                                    staging.insert(
+                                        file.path.to_string_lossy().to_string(),
+                                        crate::storage::StagedFile {
+                                            path: file.path,
+                                            blob_hash: file.blob_id,
+                                            status: crate::storage::StagedStatus::Added,
+                                            staged_at: Utc::now(),
+                                        },
+                                    );
+                                }
+                            }
+                            
+                            // Apply non-conflicting merged files
+                            for (path_str, staged_file) in merged_files {
+                                staging.insert(path_str, staged_file);
+                            }
+                            
+                            self.repo_store.save_branch_staging(&effective_branch, &staging)?;
+                            
+                            // Create merge commit
                             let merge_commit = self.create_merge_commit(
                                 source, target, src, tgt
                             ).await?;
@@ -952,6 +1170,9 @@ impl Repository {
                             
                             Ok(MergeResult::Merged { commit_id: merge_commit.id })
                         } else {
+                            // Use branch-specific staging for virtual branch isolation
+                            let effective_branch = self.get_effective_branch().await?;
+                            
                             // Start with target branch's files as base for staging
                             let mut staging = HashMap::new();
                             if let Ok(Some(target_snapshot)) = self.repo_store.load_snapshot(tgt) {
@@ -976,7 +1197,7 @@ impl Repository {
                                 }
                             }
                             
-                            self.repo_store.save_staging(&staging)?;
+                            self.repo_store.save_branch_staging(&effective_branch, &staging)?;
                             
                             // Store merge state for later resolution
                             let merge_state = MergeState {
@@ -1276,7 +1497,8 @@ impl Repository {
         source_head: &str,
         target_head: &str,
     ) -> Result<Commit> {
-        let staged = self.repo_store.load_staging()?;
+        let effective_branch = self.get_effective_branch().await?;
+        let staged = self.repo_store.load_branch_staging(&effective_branch)?;
         
         let parent = self.repo_store.load_branch(target).ok()
             .and_then(|b| b.head);
@@ -1300,8 +1522,9 @@ impl Repository {
         target_branch.head = Some(commit.id.clone());
         self.repo_store.save_branch(&target_branch)?;
 
-        // Clear staging
-        self.repo_store.save_staging(&HashMap::new())?;
+        // Clear branch-specific staging
+        let effective_branch = self.get_effective_branch().await?;
+        self.repo_store.clear_branch_staging(&effective_branch)?;
 
         Ok(commit)
     }
@@ -1362,7 +1585,8 @@ impl Repository {
                     }
                     std::fs::write(&full_path, c.as_bytes())?;
                     
-                    let mut staged = self.repo_store.load_staging()?;
+                    let effective_branch = self.get_effective_branch().await?;
+                    let mut staged = self.repo_store.load_branch_staging(&effective_branch)?;
                     staged.insert(
                         file_path.to_string(),
                         crate::storage::StagedFile {
@@ -1372,7 +1596,7 @@ impl Repository {
                             staged_at: Utc::now(),
                         },
                     );
-                    self.repo_store.save_staging(&staged)?;
+                    self.repo_store.save_branch_staging(&effective_branch, &staged)?;
                     merge_state.resolved_files.push(file_path.to_string());
                     merge_state.conflicts.retain(|c| c.path != file_path);
                 }
@@ -1415,7 +1639,8 @@ impl Repository {
         let mut inner = self.inner.write();
         
         if let Some(state) = inner.merge_state.take() {
-            // Restore staging to target branch state
+            // Restore branch-specific staging to target branch state
+            let effective_branch = self.get_effective_branch().await?;
             if let Ok(Some(snapshot)) = self.repo_store.load_snapshot(&state.target_head) {
                 let mut staged = HashMap::new();
                 for file in snapshot.files {
@@ -1429,7 +1654,7 @@ impl Repository {
                         },
                     );
                 }
-                self.repo_store.save_staging(&staged)?;
+                self.repo_store.save_branch_staging(&effective_branch, &staged)?;
             }
         }
         
@@ -1615,8 +1840,9 @@ impl Repository {
 
         match &operation {
             Operation::Commit { id, branch, message } => {
-                // Re-commit the same changes
-                let staged = self.repo_store.load_staging()?;
+                // Re-commit the same changes using branch-specific staging
+                let effective_branch = self.get_effective_branch().await?;
+                let staged = self.repo_store.load_branch_staging(&effective_branch)?;
                 if !staged.is_empty() {
                     let _commit = self.create_commit(message).await?;
                 }
@@ -1976,75 +2202,64 @@ impl LineDiff {
     ) -> String {
         let mut result = Vec::new();
 
-        // Build maps from base index to ours/theirs indices
-        let mut base_to_ours: HashMap<usize, usize> = HashMap::new();
-        let mut base_to_theirs: HashMap<usize, usize> = HashMap::new();
+        // Build sets of aligned base indices for each branch
+        let unchanged_in_ours: HashSet<usize> = lcs_ours.iter().map(|(b, _)| *b).collect();
+        let unchanged_in_theirs: HashSet<usize> = lcs_theirs.iter().map(|(b, _)| *b).collect();
+        
+        // A base line is truly unchanged only if it appears in BOTH branches
+        let truly_unchanged: HashSet<usize> = unchanged_in_ours.intersection(&unchanged_in_theirs)
+            .copied()
+            .collect();
 
-        for (b_idx, o_idx) in lcs_ours {
-            base_to_ours.insert(*b_idx, *o_idx);
-        }
+        // Build maps from ours/theirs line index to base line index
+        let ours_to_base: HashMap<usize, usize> = lcs_ours.iter()
+            .map(|(b, o)| (*o, *b))
+            .collect();
+        let theirs_to_base: HashMap<usize, usize> = lcs_theirs.iter()
+            .map(|(b, t)| (*t, *b))
+            .collect();
 
-        for (b_idx, t_idx) in lcs_theirs {
-            base_to_theirs.insert(*b_idx, *t_idx);
-        }
+        // Track which ours lines we've added to avoid duplicates
+        let mut added_ours_indices: HashSet<usize> = HashSet::new();
+        let mut ours_idx = 0;
+        let mut theirs_idx = 0;
 
-        // Track indices
-        let mut base_pos = 0;
-        let mut ours_pos = 0;
-        let mut theirs_pos = 0;
-
-        while base_pos < base.len() || ours_pos < ours.len() || theirs_pos < theirs.len() {
-            // Find next aligned position
-            let next_base_in_ours = base_to_ours.keys().find(|&&i| i >= base_pos);
-            let next_base_in_theirs = base_to_theirs.keys().find(|&&i| i >= base_pos);
-
-            let next_ours_match = next_base_in_ours.and_then(|&i| base_to_ours.get(&i).copied());
-            let next_theirs_match = next_base_in_theirs.and_then(|&i| base_to_theirs.get(&i).copied());
-
-            // Add unchanged lines (before next match)
-            let ours_match_pos = next_ours_match.unwrap_or(ours.len());
-            let theirs_match_pos = next_theirs_match.unwrap_or(theirs.len());
-
-            // Take whichever branch has fewer new lines to add
-            while ours_pos < ours_match_pos && theirs_pos < theirs_match_pos {
-                // Both have changes in this region - check if they're the same
-                if ours[ours_pos] == theirs[theirs_pos] {
-                    result.push(ours[ours_pos].to_string());
-                    ours_pos += 1;
-                    theirs_pos += 1;
-                } else {
-                    // Different changes - take ours (our branch priority)
-                    result.push(ours[ours_pos].to_string());
-                    ours_pos += 1;
+        while ours_idx < ours.len() {
+            if let Some(&base_idx) = ours_to_base.get(&ours_idx) {
+                if truly_unchanged.contains(&base_idx) {
+                    // This line is unchanged in both - add from ours (same as base)
+                    result.push(ours[ours_idx].to_string());
+                    added_ours_indices.insert(ours_idx);
+                    ours_idx += 1;
+                    continue;
                 }
             }
+            // This is a modified/added line - add from ours
+            result.push(ours[ours_idx].to_string());
+            added_ours_indices.insert(ours_idx);
+            ours_idx += 1;
+        }
 
-            // Add remaining from whichever branch still has lines
-            while ours_pos < ours_match_pos {
-                result.push(ours[ours_pos].to_string());
-                ours_pos += 1;
-            }
-            while theirs_pos < theirs_match_pos {
-                result.push(theirs[theirs_pos].to_string());
-                theirs_pos += 1;
-            }
-
-            // Add aligned line if exists
-            if let Some(&next_base) = next_base_in_ours {
-                if base_to_theirs.contains_key(&next_base) {
-                    // Line exists in both - take ours version
-                    result.push(ours[ours_pos].to_string());
-                    base_pos = next_base + 1;
-                    ours_pos += 1;
-                    theirs_pos += 1;
-                } else {
-                    base_pos = next_base + 1;
+        // Add any theirs lines that weren't already added
+        while theirs_idx < theirs.len() {
+            if let Some(&base_idx) = theirs_to_base.get(&theirs_idx) {
+                if truly_unchanged.contains(&base_idx) {
+                    // Already added from ours
+                    theirs_idx += 1;
+                    continue;
                 }
-            } else if let Some(&next_base) = next_base_in_theirs {
-                base_pos = next_base + 1;
-            } else {
-                break;
             }
+            
+            // Check if this theirs line was already added from ours (same change)
+            // by comparing line content with ours
+            let theirs_line = theirs[theirs_idx];
+            let already_added = added_ours_indices.iter()
+                .any(|&idx| idx < ours.len() && ours[idx] == theirs_line);
+            
+            if !already_added {
+                result.push(theirs_line.to_string());
+            }
+            theirs_idx += 1;
         }
 
         result.join("\n")

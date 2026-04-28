@@ -5,8 +5,13 @@ use anyhow::Context;
 use crate::error::Result;
 
 /// Execute log command
-pub async fn execute(limit: usize) -> Result<()> {
+pub async fn execute(limit: usize, virtual_branch: Option<String>) -> Result<()> {
     let repo = Repository::discover().await.context("Failed to discover repository")?;
+    
+    // Set virtual branch if provided
+    if let Some(branch) = virtual_branch {
+        repo.set_virtual_branch(Some(branch));
+    }
 
     let commits = repo.get_commit_history(limit).await?;
 

@@ -12,7 +12,7 @@ categories = ["version-control", "development-tools"]
 
 [dependencies]
 # Git integration
-git2 = "0.19"
+git2 = { version = "0.19", features = ["vendored-libgit2"] }
 
 # Content-addressable storage
 sled = "0.34"

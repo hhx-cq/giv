@@ -9,7 +9,7 @@
 3. [分支操作](#3-分支操作)
 4. [合并操作](#4-合并操作)
 5. [冲突解决](#5-冲突解决)
-6. [AI 会话管理](#6-ai-会话管理)
+6. [虚拟分支](#6-虚拟分支)
 7. [撤销与重做](#7-撤销与重做)
 
 ---
@@ -211,38 +211,53 @@ giv abort
 
 ---
 
-## 6. AI 会话管理 / AI Session Management
+## 6. 虚拟分支 / Virtual Branches
 
-### 6.1 创建 AI 会话 / Create AI Session
+### 6.1 虚拟分支概念 / Virtual Branch Concept
 
-```bash
-# 创建新的 AI 会话
-giv ai new "Implement login feature"
+虚拟分支在不创建真实 Git 分支的情况下实现文件级隔离。每个虚拟分支维护独立的提交历史和工作目录状态。
 
-# 基于指定分支创建
-giv ai new "Bug fix" --base main
-```
-
-### 6.2 列出会话 / List Sessions
+### 6.2 使用虚拟分支 / Using Virtual Branches
 
 ```bash
-# 查看所有 AI 会话
-giv ai list
+# 使用 -b/--branch 参数指定虚拟分支
+giv -b session-a commit -m "Add feature A"
+
+# 查看指定虚拟分支的状态
+giv -b session-a status
+
+# 查看虚拟分支的日志
+giv -b session-a log
 ```
 
-### 6.3 提交会话 / Submit Session
+### 6.3 跨分支合并 / Cross-branch Merge
 
 ```bash
-# 提交会话中的更改
-giv ai submit session-id -m "Implemented login feature"
+# 在 session-b 中合并 session-a 的提交
+giv -b session-b merge --source session-a
 ```
 
-### 6.4 中止会话 / Abort Session
+### 6.4 虚拟分支工作流 / Virtual Branch Workflow
 
 ```bash
-# 中止并放弃会话中的更改
-giv ai abort session-id
+# 终端 1: 在 session-a 中工作
+giv -b session-a add feature_a.txt
+giv -b session-a commit -m "Add feature A"
+
+# 终端 2: 在 session-b 中工作（隔离）
+giv -b session-b add feature_b.txt
+giv -b session-b commit -m "Add feature B"
+
+# 将 session-a 合并到 session-b
+giv -b session-b merge --source session-a
 ```
+
+### 6.5 分支隔离 / Branch Isolation
+
+每个虚拟分支维护：
+- **独立的暂存区**：在一个分支暂存的文件不会出现在其他分支
+- **独立的提交历史**：每个分支有自己独立的提交链
+- **文件级隔离**：不同分支可以修改同一文件的不同部分
 
 ---
 
@@ -279,6 +294,12 @@ giv --help
 giv <command> --help
 ```
 
+### Q: 如何使用虚拟分支？
+使用 `-b` 或 `--branch` 参数指定虚拟分支：
+```bash
+giv -b session-a commit -m "message"
+```
+
 ### Q: Giv 是否兼容 Git？
 是的，Giv 提供了 Git 兼容层，可以导入和导出标准 Git 仓库。
 
@@ -301,13 +322,22 @@ Giv 使用虚拟分支技术，分支切换是即时完成的，无需磁盘操�
 | `giv branch delete <name>` | 删除分支 |
 | `giv diff <b1> <b2>` | 对比分支 |
 | `giv merge <branch>` | 合并分支 |
+| `giv merge --source <branch>` | 从虚拟分支合并 |
 | `giv conflict` | 查看冲突 |
 | `giv abort` | 放弃合并 |
 | `giv undo` | 撤销操作 |
 | `giv redo` | 重做操作 |
-| `giv ai new <desc>` | 创建 AI 会话 |
+| `giv -b <name> <cmd>` | 使用虚拟分支 |
+
+### 虚拟分支示例 / Virtual Branch Examples
+
+| 命令 | 说明 |
+|------|------|
+| `giv -b session-a status` | 查看 session-a 的状态 |
+| `giv -b session-a commit -m "msg"` | 提交到 session-a |
+| `giv -b session-b merge --source session-a` | 将 session-a 合并到 session-b |
 
 ---
 
-*文档版本: v0.3.0*
-*最后更新: 2026-04-24*
+*文档版本: v0.4.0*
+*最后更新: 2026-04-28*

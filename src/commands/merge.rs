@@ -84,8 +84,13 @@ impl std::fmt::Display for MergeResult {
 }
 
 /// Execute branch diff command
-pub async fn execute(branch1: &str, branch2: &str) -> Result<()> {
+pub async fn execute(branch1: &str, branch2: &str, virtual_branch: Option<String>) -> Result<()> {
     let repo = Repository::discover().await.context("Failed to discover repository")?;
+    
+    // Set virtual branch if provided
+    if let Some(branch) = virtual_branch {
+        repo.set_virtual_branch(Some(branch));
+    }
 
     let changes = repo.diff_branches(branch1, branch2).await?;
 
@@ -102,8 +107,13 @@ pub async fn execute(branch1: &str, branch2: &str) -> Result<()> {
 }
 
 /// Execute merge command
-pub async fn merge(source: &str, target: &str) -> Result<MergeResult> {
+pub async fn merge(source: &str, target: &str, virtual_branch: Option<String>) -> Result<MergeResult> {
     let repo = Repository::discover().await.context("Failed to discover repository")?;
+    
+    // Set virtual branch if provided
+    if let Some(branch) = virtual_branch {
+        repo.set_virtual_branch(Some(branch));
+    }
 
     let result = repo.merge(source, target).await?;
 
@@ -127,8 +137,13 @@ pub async fn merge(source: &str, target: &str) -> Result<MergeResult> {
 }
 
 /// Show conflict visualization
-pub async fn show_conflicts(source: &str, target: &str) -> Result<()> {
+pub async fn show_conflicts(source: &str, target: &str, virtual_branch: Option<String>) -> Result<()> {
     let repo = Repository::discover().await.context("Failed to discover repository")?;
+    
+    // Set virtual branch if provided
+    if let Some(branch) = virtual_branch {
+        repo.set_virtual_branch(Some(branch));
+    }
     
     let conflicts = repo.detect_merge_conflicts(source, target).await?;
 
@@ -156,8 +171,13 @@ pub async fn show_conflicts(source: &str, target: &str) -> Result<()> {
 }
 
 /// Resolve a specific conflict
-pub async fn resolve_conflict(file_path: &str, resolution: ConflictResolution) -> Result<()> {
+pub async fn resolve_conflict(file_path: &str, resolution: ConflictResolution, virtual_branch: Option<String>) -> Result<()> {
     let repo = Repository::discover().await.context("Failed to discover repository")?;
+    
+    // Set virtual branch if provided
+    if let Some(branch) = virtual_branch {
+        repo.set_virtual_branch(Some(branch));
+    }
     
     repo.resolve_file_conflict(file_path, resolution).await?;
     println!("Resolved conflict in '{}'.", file_path);
@@ -166,8 +186,14 @@ pub async fn resolve_conflict(file_path: &str, resolution: ConflictResolution) -
 }
 
 /// Abort an in-progress merge
-pub async fn abort_merge() -> Result<()> {
+pub async fn abort_merge(virtual_branch: Option<String>) -> Result<()> {
     let repo = Repository::discover().await.context("Failed to discover repository")?;
+    
+    // Set virtual branch if provided
+    if let Some(branch) = virtual_branch {
+        repo.set_virtual_branch(Some(branch));
+    }
+    
     repo.abort_merge().await?;
     println!("Merge aborted. Working directory restored.");
     Ok(())

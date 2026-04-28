@@ -172,9 +172,8 @@ impl RepoStore {
     pub fn save_commit(&self, commit: &Commit) -> Result<()> {
         let path = self.path.join("commits").join(format!("{}.json", commit.id));
         self.write_json_at(&path, commit)?;
-
-        // Update refs for the branch
-        self.update_branch_ref(&commit.id)?;
+        // Note: Branch ref update is handled by Repository::create_commit
+        // to ensure virtual branch isolation
         Ok(())
     }
 
@@ -187,7 +186,12 @@ impl RepoStore {
     /// Get commit history for current branch
     pub fn get_commit_history(&self, limit: usize) -> Result<Vec<Commit>> {
         let current_branch = self.get_current_branch()?;
-        let branch = self.load_branch(&current_branch).ok();
+        self.get_branch_commit_history(&current_branch, limit)
+    }
+
+    /// Get commit history for a specific branch (supports virtual branches)
+    pub fn get_branch_commit_history(&self, branch_name: &str, limit: usize) -> Result<Vec<Commit>> {
+        let branch = self.load_branch(branch_name).ok();
 
         let mut commits = Vec::new();
         let mut visited = std::collections::HashSet::new();
@@ -284,6 +288,37 @@ impl RepoStore {
         } else {
             Ok(HashMap::new())
         }
+    }
+
+    /// Save branch-specific staging area (for virtual branch isolation)
+    pub fn save_branch_staging(&self, branch: &str, staged: &HashMap<String, StagedFile>) -> Result<()> {
+        let branch_dir = self.path.join("staging").join(branch);
+        fs::create_dir_all(&branch_dir)?;
+        let path = branch_dir.join("index.json");
+        let json = serde_json::to_string_pretty(staged)?;
+        fs::write(&path, json)?;
+        Ok(())
+    }
+
+    /// Load branch-specific staging area
+    pub fn load_branch_staging(&self, branch: &str) -> Result<HashMap<String, StagedFile>> {
+        let path = self.path.join("staging").join(branch).join("index.json");
+        if path.exists() {
+            let json = fs::read_to_string(&path)?;
+            let staged: HashMap<String, StagedFile> = serde_json::from_str(&json)?;
+            Ok(staged)
+        } else {
+            Ok(HashMap::new())
+        }
+    }
+
+    /// Clear branch-specific staging area
+    pub fn clear_branch_staging(&self, branch: &str) -> Result<()> {
+        let path = self.path.join("staging").join(branch).join("index.json");
+        if path.exists() {
+            fs::remove_file(&path)?;
+        }
+        Ok(())
     }
     
     /// Save merge state

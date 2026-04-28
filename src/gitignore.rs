@@ -117,12 +117,15 @@ impl GitIgnore {
         let normalized = path_str.replace('\\', "/");
         let path_for_check = Path::new(&normalized);
 
+        // Track the result from each matching pattern
+        // The last matching pattern wins (git behavior)
+        let mut result = false;
         for pattern in &self.patterns {
             if pattern.matches(path_for_check) {
-                return !pattern.negated;
+                result = !pattern.negated;
             }
         }
-        false
+        result
     }
 
     /// Check if a file should be ignored (checks parent directories)
