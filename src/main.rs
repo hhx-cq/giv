@@ -11,15 +11,15 @@ mod commands;
 mod core;
 mod error;
 mod gitignore;
-mod git_integration;
+// mod git_integration; // Disabled for compilation - optional Git integration module
 mod storage;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::Parser;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
 use crate::cli::Cli;
-use crate::commands::{branch, commit, init, merge, session, status, log};
+use crate::commands::{branch, commit, init, merge, session, status, log, worktree};
 use crate::core::repository::Repository;
 
 /// Discover repository and optionally set virtual branch from CLI args
@@ -34,15 +34,22 @@ async fn discover_repo(branch_arg: Option<String>) -> Result<Repository> {
 /// Main entry point for the Giv CLI
 #[tokio::main]
 async fn main() -> Result<()> {
+    // Parse CLI arguments first to get --cwd option
+    let cli = Cli::parse();
+    
+    // Change working directory if --cwd is specified
+    if let Some(ref cwd) = cli.cwd {
+        std::env::set_current_dir(cwd)
+            .context(format!("Failed to change directory to {:?}", cwd))?;
+    }
+    
+    let virtual_branch = cli.branch.clone();
+
     // Initialize logging
     tracing_subscriber::registry()
         .with(tracing_subscriber::fmt::layer())
         .with(tracing_subscriber::EnvFilter::from_default_env())
         .init();
-
-    // Parse CLI arguments
-    let cli = Cli::parse();
-    let virtual_branch = cli.branch.clone();
 
     // Execute command
     match cli.command {
@@ -79,6 +86,7 @@ async fn main() -> Result<()> {
         cli::Commands::Ai { subcommand } => session::execute(subcommand, virtual_branch).await?,
         cli::Commands::Status => status::execute(virtual_branch).await?,
         cli::Commands::Log { limit } => log::execute(limit, virtual_branch).await?,
+        cli::Commands::Worktree { subcommand } => worktree::execute(subcommand).await?,
     }
 
     Ok(())

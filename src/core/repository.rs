@@ -173,54 +173,20 @@ pub struct MergeState {
 }
 
 impl Repository {
-    /// Get the current working directory with fallback heuristics
+    /// Get the repo store (for internal use)
+    pub fn repo_store(&self) -> &Arc<RepoStore> {
+        &self.repo_store
+    }
+
+    /// Get the current working directory - prefers the actual command-line directory
     fn get_working_directory() -> Result<PathBuf> {
-        // First try standard current_dir
+        // ALWAYS use the actual current working directory from the command line
+        // This is critical for proper directory handling when user specifies a path
         if let Ok(cwd) = std::env::current_dir() {
-            // FIRST: Check if .giv exists at current directory (highest priority)
-            if cwd.join(".giv").is_dir() {
-                return Ok(cwd);
-            }
-
-            // SECOND: Check if .giv exists in parent directories
-            let mut current = cwd.as_path();
-            while let Some(parent) = current.parent() {
-                if parent.join(".giv").is_dir() {
-                    eprintln!("Note: Using repository at {:?}", parent);
-                    return Ok(parent.to_path_buf());
-                }
-                current = parent;
-            }
-
-            // THIRD: Check if cwd contains typical project files (fallback)
-            let has_project = cwd.join("Cargo.toml").exists()
-                || cwd.join("package.json").exists()
-                || cwd.join(".git").exists()
-                || cwd.join("src").exists();
-
-            if has_project {
-                return Ok(cwd);
-            }
-
-            // FOURTH: Try parent directories for a valid project root
-            let mut current = cwd.as_path();
-            while let Some(parent) = current.parent() {
-                let parent_path = PathBuf::from(parent);
-                if parent_path.join("Cargo.toml").exists()
-                    || parent_path.join("package.json").exists()
-                    || parent_path.join(".git").exists()
-                    || parent_path.join("src").exists()
-                {
-                    eprintln!("Note: Using project root at {:?}", parent_path);
-                    return Ok(parent_path);
-                }
-                current = parent;
-            }
-
             return Ok(cwd);
         }
 
-        // Fallback to executable directory
+        // Fallback only if current_dir fails
         if let Ok(exe) = std::env::current_exe() {
             if let Some(dir) = exe.parent() {
                 return Ok(dir.to_path_buf());
@@ -891,6 +857,24 @@ impl Repository {
         let gitignore = GitIgnore::from_directory(&self.path);
         let mut untracked = Vec::new();
 
+        // Get files from branch snapshot (already committed)
+        let mut committed_files: HashSet<String> = HashSet::new();
+        eprintln!("DEBUG: get_untracked_files for branch '{}'", effective_branch);
+        
+        let branch_snapshot = self.load_branch_snapshot(&effective_branch).await;
+        eprintln!("DEBUG: load_branch_snapshot result: {:?}", branch_snapshot);
+        
+        if let Ok(Some(snapshot)) = branch_snapshot {
+            eprintln!("DEBUG: snapshot has {} files", snapshot.files.len());
+            for file in &snapshot.files {
+                let path_str = file.path.to_string_lossy().to_string();
+                eprintln!("DEBUG: committed file: {}", path_str);
+                committed_files.insert(path_str);
+            }
+        } else {
+            eprintln!("DEBUG: no snapshot found for branch '{}'", effective_branch);
+        }
+
         for entry in WalkDir::new(&self.path)
             .follow_links(false)
             .into_iter()
@@ -914,7 +898,10 @@ impl Repository {
 
             if path.is_file() {
                 let path_str = relative.to_string_lossy().to_string();
-                if !staged.contains_key(&path_str) {
+                eprintln!("DEBUG: checking file '{}', in_staged={}, in_committed={}", 
+                    path_str, staged.contains_key(&path_str), committed_files.contains(&path_str));
+                // File is untracked if it's not in staging AND not in branch snapshot
+                if !staged.contains_key(&path_str) && !committed_files.contains(&path_str) {
                     untracked.push(relative);
                 }
             }

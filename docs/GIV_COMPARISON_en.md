@@ -8,8 +8,9 @@
 2. [Jujutsu (jj)](#2-jujutsu-jj)
 3. [GitButler](#3-gitbutler)
 4. [Git Worktree](#4-git-worktree)
-5. [Feature Comparison](#5-feature-comparison)
-6. [Summary](#6-summary)
+5. [Giv Worktree](#5-giv-worktree)
+6. [Feature Comparison](#6-feature-comparison)
+7. [Summary](#7-summary)
 
 ---
 
@@ -20,6 +21,8 @@ Giv was not created from scratch; it draws design concepts from several excellen
 - **Jujutsu (jj)** - Source of inspiration
 - **GitButler** - Virtual branch concept
 - **Git Worktree** - Base implementation
+
+Giv's unique value is providing both **Virtual Branches** and **Worktrees** isolation mechanisms to meet different scenario needs.
 
 ---
 
@@ -50,9 +53,11 @@ Giv was not created from scratch; it draws design concepts from several excellen
 | Aspect | Jujutsu | Giv |
 |--------|---------|-----|
 | Virtual Branches | None | Core feature |
+| Worktree Support | None | Complete implementation |
 | AI-First | None | Designed for AI scenarios |
 | Session Management | None | Native support |
-| Git Compatibility | Import/Export | Deep integration |
+| Git Compatibility | Import/Export | Import/Export |
+| Multi-terminal Isolation | None | ✅ Supported |
 
 ---
 
@@ -83,9 +88,10 @@ Giv was not created from scratch; it draws design concepts from several excellen
 | Aspect | GitButler | Giv |
 |--------|-----------|-----|
 | Implementation | TypeScript/Go | Rust |
-| Use Case | Human developers | AI Agents |
+| Use Case | Human developers | AI Agent + Human |
 | CLI | None (GUI primarily) | Native CLI |
-| Working Directory | Single branch (virtual) | True isolation |
+| Working Directory | Single branch (virtual) | Virtual + Physical isolation |
+| Multi-terminal | Needs GitButler | Native support |
 | Open Source | Partially | Fully open source |
 
 ---
@@ -116,17 +122,64 @@ Giv was not created from scratch; it draws design concepts from several excellen
 
 | Aspect | Git Worktree | Giv |
 |--------|--------------|-----|
-| Working Directory | Physical copy | Virtual mapping |
-| Switching Speed | Slow (disk operations) | Millisecond |
-| Space Usage | Large (full copy) | Zero overhead |
-| Branch Isolation | Complete isolation | File-level isolation |
+| Working Directory | Physical copy | Virtual mapping + Physical directory |
+| Storage | Shared Git database | Independent .giv storage |
+| Switching Speed | Slow (disk operations) | Millisecond (virtual) / Instant (physical) |
+| Space Usage | Large (full copy) | Zero overhead (virtual) / Small (physical) |
+| Commit History | Shared | Can be shared or independent |
 | AI Scenario | Not supported | Native support |
 
 ---
 
-## 5. Feature Comparison / 功能对比
+## 5. Giv Worktree
 
-### 5.1 Core Features Comparison / 核心功能对比
+### 5.1 Introduction / 简介
+
+Giv Worktree is based on Git Worktree concept but more powerful, with each worktree having independent `.giv` storage.
+
+### 5.2 Core Features / 核心特点
+
+| Feature | Description |
+|---------|-------------|
+| Independent Storage | Each worktree has its own .giv database |
+| Complete Isolation | Different worktrees are completely independent |
+| No Conflicts | True concurrent work on multiple terminals |
+| AI-Friendly | Designed for AI multi-session |
+
+### 5.3 Differences from Git Worktree
+
+| Aspect | Git Worktree | Giv Worktree |
+|--------|--------------|--------------|
+| Storage | `.git/` shared | `.giv/` independent |
+| Commit History | Tied to branches | Each worktree independent |
+| Switching | Requires git checkout | cd command |
+| Multi-terminal | Needs remote repo | Completely local isolation |
+| AI Sessions | Not supported | Native integration |
+
+### 5.4 Giv Worktree Use Cases
+
+```bash
+# Terminal A: Login feature development
+giv worktree start login-feature
+cd worktrees/login-feature
+# Develop login feature...
+
+# Terminal B: Payment feature development
+giv worktree start payment-feature
+cd worktrees/payment-feature
+# Develop payment feature...
+
+# Finish login feature
+cd /path/to/main-repo
+giv worktree finish login-feature
+giv commit -m "Implement login"
+```
+
+---
+
+## 6. Feature Comparison / 功能对比
+
+### 6.1 Core Features Comparison / 核心功能对比
 
 | Feature | Git | Jujutsu | GitButler | Git Worktree | Giv |
 |---------|-----|---------|-----------|--------------|-----|
@@ -136,52 +189,63 @@ Giv was not created from scratch; it draws design concepts from several excellen
 | Conflict Resolution | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Undo/Redo | ❌ | ✅ | ✅ | ❌ | ✅ |
 | Virtual Branches | ❌ | ❌ | ✅ | ❌ | ✅ |
-| Instant Switching | ❌ | ❌ | ❌ | ❌ | ✅ |
+| Worktrees | ❌ | ❌ | ❌ | ✅ | ✅ |
+| Instant Switching | ❌ | ✅ | ✅ | ❌ | ✅ |
 | AI Sessions | ❌ | ❌ | ❌ | ❌ | ✅ |
 
-### 5.2 Technical Features Comparison / 技术特性对比
+### 6.2 Isolation Mechanism Comparison / 隔离机制对比
 
-| Feature | Git | Jujutsu | GitButler | Git Worktree | Giv |
-|---------|-----|---------|-----------|--------------|-----|
-| Language | C | Rust | TypeScript/Go | C | Rust |
-| Storage | Files | Files | Database | Files | Files |
-| CLI | ✅ | ✅ | ❌ | ✅ | ✅ |
-| GUI | ✅ | ❌ | ✅ | ✅ | ❌ |
-| Git Compatible | - | Import/Export | Sync | Fully compatible | Import/Export |
-| Open Source | ✅ | ✅ | Partial | ✅ | ✅ |
+| Isolation Level | Git | Jujutsu | GitButler | Git Worktree | Giv |
+|----------------|-----|---------|-----------|--------------|-----|
+| Branch-level | ✅ | ✅ | ✅ | ✅ | ✅ |
+| File-level | ❌ | ⚠️ | ✅ | ❌ | ✅ |
+| Directory-level | ❌ | ❌ | ❌ | ✅ | ✅ |
+| Multi-terminal | ❌ | ❌ | ⚠️ | ⚠️ | ✅ |
+| AI Session | ❌ | ❌ | ❌ | ❌ | ✅ |
 
-### 5.3 Use Case Comparison / 使用场景对比
+### 6.3 Technical Features Comparison / 技术特性对比
 
-| Scenario | Git | Jujutsu | GitButler | Git Worktree | Giv |
-|----------|-----|---------|-----------|--------------|-----|
-| Single Developer | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Team Collaboration | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Multiple AI Sessions | ❌ | ❌ | ❌ | ❌ | ✅ |
-| Large Codebase | ✅ | ✅ | ❌ | ✅ | ✅ |
-| GUI Required | ✅ | ❌ | ✅ | ✅ | ❌ |
-| Fast Branch Switching | ❌ | ✅ | ✅ | ❌ | ✅ |
+| Feature | Git | Jujutsu | GitButler | Giv |
+|---------|-----|---------|-----------|-----|
+| Language | C | Rust | TypeScript/Go | Rust |
+| Storage | Files | Files | Database | Sled + JSON |
+| CLI | ✅ | ✅ | ❌ | ✅ |
+| GUI | ✅ | ❌ | ✅ | ❌ |
+| Git Compatible | - | Import/Export | Sync | Import/Export |
+| Open Source | ✅ | ✅ | Partial | ✅ |
+
+### 6.4 Use Case Comparison / 使用场景对比
+
+| Scenario | Git | Jujutsu | GitButler | Giv |
+|----------|-----|---------|-----------|-----|
+| Single Developer | ✅ | ✅ | ✅ | ✅ |
+| Team Collaboration | ✅ | ✅ | ✅ | ✅ |
+| Multiple AI Sessions | ❌ | ❌ | ❌ | ✅ |
+| Multi-terminal Concurrent | ⚠️ | ❌ | ⚠️ | ✅ |
+| Large Codebase | ✅ | ✅ | ❌ | ✅ |
+| GUI Required | ✅ | ❌ | ✅ | ❌ |
+| Fast Branch Switching | ❌ | ✅ | ✅ | ✅ |
 
 ---
 
-## 6. Summary / 总结
+## 7. Summary / 总结
 
-### 6.1 Giv's Position / Giv 的定位
+### 7.1 Giv's Position / Giv 的定位
 
-Giv is a version control system designed specifically for AI-assisted development scenarios:
+Giv is a version control system designed specifically for AI-assisted development scenarios, with two isolation mechanisms:
 
-1. **From Jujutsu**: Rust for performance, undo/redo
-2. **From GitButler**: Virtual branch concept, instant switching
-3. **From Git Worktree**: Branch mapping, state persistence
-4. **Innovation**: AI-first, session management, file-level isolation
+1. **Virtual Branches**: Lightweight, suitable for single-terminal multi-branch
+2. **Worktrees**: Complete isolation, suitable for multi-terminal concurrent
 
-### 6.2 Advantages / 优势
+### 7.2 Core Advantages / 核心优势
 
 - **AI-Specific**: First VCS optimized for AI Agent scenarios
+- **Dual Isolation**: Virtual branches + Worktrees for different scenarios
 - **Zero Overhead**: Virtual branch technology, no disk copying
 - **Instant Switching**: Millisecond-level branch switching
 - **Fully Open Source**: Community-driven development
 
-### 6.3 Relationship with Existing Tools / 与现有工具的关系
+### 7.3 Relationship with Existing Tools / 与现有工具的关系
 
 ```
                     ┌─────────────────┐
@@ -202,10 +266,22 @@ Giv is a version control system designed specifically for AI-assisted developmen
                    ┌───────────────┐
                    │     Giv       │
                    │  (AI-First)   │
+                   │ Dual Isolation │
                    └───────────────┘
 ```
 
-### 6.4 Future Outlook / 未来展望
+### 7.4 Selection Guide / 选择指南
+
+| Scenario | Recommended Tool |
+|----------|-----------------|
+| Single-person single-branch | Git |
+| Better branch experience | Jujutsu |
+| GUI-based multi-branch | GitButler |
+| Multiple working directories | Git Worktree |
+| AI Agent multi-session | **Giv (Virtual Branches)** |
+| Multi-terminal true concurrent | **Giv (Worktrees)** |
+
+### 7.5 Future Outlook / 未来展望
 
 Giv's design enables:
 
@@ -224,5 +300,5 @@ Giv's design enables:
 
 ---
 
-*Document Version: v0.3.0*
-*Last Updated: 2026-04-24*
+*Document Version: v0.5.0*
+*Last Updated: 2026-04-29*

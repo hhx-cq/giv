@@ -13,7 +13,7 @@ pub async fn execute(virtual_branch: Option<String>) -> Result<()> {
         repo.set_virtual_branch(Some(branch));
     }
 
-    let current_branch = repo.get_current_branch().await?;
+    let current_branch = repo.get_effective_branch().await?;
     let staged = repo.get_staged_files().await?;
     let modified = repo.get_modified_files().await?;
     let untracked = repo.get_untracked_files().await?;

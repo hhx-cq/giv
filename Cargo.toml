@@ -11,8 +11,8 @@ keywords = ["version-control", "git", "vcs", "ai", "branching"]
 categories = ["version-control", "development-tools"]
 
 [dependencies]
-# Git integration
-git2 = { version = "0.19", features = ["vendored-libgit2"] }
+# Git integration (disabled for now - requires Windows SDK for vendored libgit2)
+# git2 = { version = "0.19", features = ["vendored-libgit2"] }
 
 # Content-addressable storage
 sled = "0.34"

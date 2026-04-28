@@ -10,6 +10,7 @@
 4. [Directory Structure](#4-directory-structure)
 5. [Data Storage](#5-data-storage)
 6. [Technology Stack](#6-technology-stack)
+7. [Implementation Status](#7-implementation-status)
 
 ---
 
@@ -28,7 +29,10 @@ In AI-assisted development, developers often need multiple AI sessions to handle
 
 ### 1.2 Solution / 解决方案
 
-Giv introduces **Virtual Branches** concept, enabling file-level isolation within a single working directory.
+Giv provides two layers of isolation:
+
+1. **Virtual Branches**: File-level isolation via CLI parameters
+2. **Worktrees**: Complete isolation via physical directories
 
 ### 1.3 Target Users / 目标用户
 
@@ -48,15 +52,23 @@ Virtual Branch is Giv's core innovation:
 - **Instant Switching**: Millisecond-level branch switching, no disk operations
 - **Auto-merge**: Smart merge suggestions when conflicts occur
 
-### 2.2 Session / 会话
+### 2.2 Worktree / 工作树
+
+Worktree provides physical isolation:
+- **Independent Directory**: Each worktree has its own filesystem directory
+- **Independent Storage**: Each worktree has its own `.giv` database
+- **Complete Isolation**: Different worktrees are completely independent
+- **Real Concurrency**: Suitable for true multi-terminal concurrent operations
+
+### 2.3 Session / 会话
 
 Session is the work unit for AI Agents, containing ID, description, branch name, status, etc.
 
-### 2.3 Snapshot / 快照
+### 2.4 Snapshot / 快照
 
 Snapshot is a read-only state of the file system, containing file list and root directory hash.
 
-### 2.4 Object Store / 对象存储
+### 2.5 Object Store / 对象存储
 
 Content-addressable storage using SHA-256 as key.
 
@@ -70,7 +82,10 @@ Content-addressable storage using SHA-256 as key.
 ┌─────────────────────────────────────────────────────────────┐
 │                        CLI Layer                             │
 │  ┌─────────┐  ┌──────────┐  ┌───────────┐  ┌──────────┐   │
-│  │  init   │  │  branch   │  │  session   │  │  commit   │   │
+│  │  init   │  │  branch   │  │  worktree  │  │  commit   │   │
+│  └─────────┘  └──────────┘  └───────────┘  └──────────┘   │
+│  ┌─────────┐  ┌──────────┐  ┌───────────┐  ┌──────────┐   │
+│  │ session  │  │   merge   │  │   status   │  │    log    │   │
 │  └─────────┘  └──────────┘  └───────────┘  └──────────┘   │
 ├─────────────────────────────────────────────────────────────┤
 │                       Core Engine                            │
@@ -78,16 +93,22 @@ Content-addressable storage using SHA-256 as key.
 │  │Repository│  │  Branch   │  │   Session   │  │  Merge  │ │
 │  │ Manager  │  │  Engine   │  │  Manager    │  │  Engine │ │
 │  └──────────┘  └───────────┘  └────────────┘  └─────────┘ │
+│  ┌──────────┐  ┌───────────┐  ┌────────────┐              │
+│  │Snapshot  │  │  Object   │  │   GitIgnore │              │
+│  │ Manager  │  │  Store    │  │   Manager   │              │
+│  └──────────┘  └───────────┘  └────────────┘              │
 ├─────────────────────────────────────────────────────────────┤
 │                       Storage Layer                          │
 │        ┌───────────────┐      ┌─────────────────┐          │
-│        │ Object Store  │      │   JSON Files    │          │
+│        │     Sled      │      │   JSON Files    │          │
+│        │   (Embedded)  │      │   (Metadata)    │          │
 │        └───────────────┘      └─────────────────┘          │
 ├─────────────────────────────────────────────────────────────┤
 │                      Git Compatibility Layer                │
-│                  ┌─────────────────┐                       │
-│                  │    git2-rs      │                       │
-│                  └─────────────────┘                       │
+│           ┌─────────────────────────────┐                   │
+│           │   git_integration/          │                   │
+│           │   (Import/Export)           │                   │
+│           └─────────────────────────────┘                   │
 └─────────────────────────────────────────────────────────────┘
 ```
 
@@ -99,9 +120,11 @@ Content-addressable storage using SHA-256 as key.
 | Repository | Repository lifecycle management | ✅ |
 | Branch Engine | Branch creation, switching, merging | ✅ |
 | Session Manager | AI session management | ✅ |
+| Worktree Manager | Worktree management | ✅ |
 | Merge Engine | Smart merge and conflict detection | ✅ |
 | Snapshot Manager | Snapshot creation and management | ✅ |
 | Object Store | Content-addressable storage | ✅ |
+| GitIgnore Manager | Gitignore parsing | ✅ |
 
 ---
 
@@ -113,30 +136,36 @@ Content-addressable storage using SHA-256 as key.
 giv/
 ├── src/
 │   ├── main.rs              # Entry point
-│   ├── cli.rs               # CLI argument parsing
+│   ├── cli.rs               # CLI argument parsing (clap)
+│   ├── error.rs             # Error handling
 │   ├── gitignore.rs         # Gitignore support
 │   ├── commands/            # Command implementations
-│   │   ├── mod.rs
-│   │   ├── init.rs
-│   │   ├── branch.rs
-│   │   ├── session.rs
-│   │   ├── commit.rs
-│   │   ├── log.rs
-│   │   ├── status.rs
-│   │   └── merge.rs
+│   │   ├── mod.rs           # Command module exports
+│   │   ├── init.rs          # init command
+│   │   ├── branch.rs        # branch subcommand
+│   │   ├── commit.rs        # commit command
+│   │   ├── log.rs           # log command
+│   │   ├── status.rs        # status command
+│   │   ├── merge.rs         # merge command
+│   │   ├── session.rs       # ai subcommand
+│   │   └── worktree.rs      # worktree subcommand
 │   ├── core/                # Core engine
-│   │   ├── repository.rs
-│   │   ├── branch.rs
-│   │   ├── session.rs
-│   │   ├── snapshot.rs
-│   │   └── commit.rs
+│   │   ├── mod.rs           # Core module exports
+│   │   ├── repository.rs    # Repository abstraction
+│   │   ├── branch.rs        # Branch model
+│   │   ├── commit.rs        # Commit model
+│   │   ├── session.rs       # Session model
+│   │   └── snapshot.rs      # Snapshot management
 │   ├── storage/             # Storage layer
-│   │   ├── mod.rs
-│   │   └── object_store.rs
+│   │   ├── mod.rs           # Storage module (RepoStore)
+│   │   └── object_store.rs  # Object storage
 │   └── git_integration/     # Git integration
+│       ├── mod.rs
+│       ├── git_export.rs    # Export to Git
+│       └── git_import.rs    # Import from Git
 ├── docs/                    # Documentation
-├── Cargo.toml
-└── build.rs
+├── Cargo.toml               # Project configuration
+└── README.md                # Project readme
 ```
 
 ### 4.2 Repository Structure / 仓库结构 (.giv/)
@@ -144,14 +173,35 @@ giv/
 ```
 .giv/
 ├── config.json              # Repository config
-├── objects/                 # Content-addressable object store
+├── objects/                 # Content-addressable object store (Blob)
 ├── branches/               # Branch metadata
 ├── commits/                # Commit objects
 ├── snapshots/              # Snapshot data
 ├── sessions/               # AI session metadata
 ├── staging/                # Staging area
-├── worktrees/              # Worktree directories
-└── merge_state.json        # Merge state
+├── worktrees/              # Worktree metadata
+├── merge_state.json        # Merge state
+├── history.json            # Operation history (undo/redo)
+└── branches.json           # Branch list
+```
+
+### 4.3 Worktree Structure / 工作树结构
+
+```
+repository/
+├── .giv/                    # Main repository metadata
+├── worktrees/               # Worktrees directory
+│   ├── session-a/
+│   │   ├── .giv/           # Independent worktree metadata
+│   │   ├── src/
+│   │   └── ...
+│   ├── session-b/
+│   │   ├── .giv/           # Independent metadata
+│   │   ├── src/
+│   │   └── ...
+│   └── session-a.json      # Worktree metadata
+├── src/                     # Main repository working directory
+└── ...
 ```
 
 ---
@@ -210,6 +260,17 @@ giv/
 }
 ```
 
+### 5.5 Worktree Metadata / 工作树元数据
+
+```json
+{
+  "name": "session-a",
+  "path": "/path/to/repo/worktrees/session-a",
+  "base_branch": "main",
+  "created_at": "2026-04-29T10:00:00Z"
+}
+```
+
 ---
 
 ## 6. Technology Stack / 技术栈
@@ -217,49 +278,107 @@ giv/
 | Component | Choice | Reason |
 |-----------|--------|--------|
 | Language | Rust | Performance + Memory safety |
-| Storage | JSON Files + File System | Simple, portable |
-| Git | git2-rs | Mature and stable |
+| Storage | Sled (Embedded) + JSON files | High performance, portable |
+| Git | git2-rs (Optional) | Mature and stable |
 | CLI | Clap | Type-safe |
 | Compression | Zstd | High compression ratio, fast |
+| Async | Tokio | Production-grade async runtime |
+| DateTime | Chrono | Complete time handling |
+| Hashing | SHA-256, BLAKE3 | Fast, secure |
+| UUID | uuid | Session ID generation |
+| Path | walkdir, parking_lot | Efficient traversal, concurrency-safe |
 
 ---
 
-## Implementation Status / 实现状态
+## 7. Implementation Status / 实现状态
 
 ### Phase 1: MVP (v0.1.0) - ✅ COMPLETE
 
-- Project structure ✅
-- Repository initialization ✅
-- Basic branch operations ✅
-- File staging ✅
-- Commit ✅
-- Persistent storage ✅
+- [x] Project structure setup
+- [x] Repository initialization (`giv init`)
+- [x] Basic branch operations (create, list, switch)
+- [x] File staging and commit
+- [x] Persistent storage (JSON files)
 
-### Phase 2: Virtual Branches (v0.2.0) - ✅ COMPLETE
+### Phase 2: Virtual Branch Basics (v0.2.0) - ✅ COMPLETE
 
-- Content-addressable storage ✅
-- Snapshot system ✅
-- Branch diff ✅
-- Fast-forward merge ✅
-- Three-way merge detection ✅
-- Conflict detection ✅
+- [x] Content-addressable object storage
+- [x] Snapshot system
+- [x] Branch diff (`giv diff`)
+- [x] Fast-forward merge
+- [x] Three-way merge detection
+- [x] Conflict detection
 
 ### Phase 3: Smart Merging (v0.3.0) - ✅ COMPLETE
 
-- Three-way merge ✅
-- Conflict resolution ✅
-- Conflict visualization ✅
-- Undo/redo ✅
+- [x] Three-way merge algorithm implementation
+- [x] Conflict resolution (ours/theirs selection)
+- [x] Conflict visualization
+- [x] Undo/redo operations
+- [x] Merge state persistence
+- [x] Gitignore support
 
-### Phase 4: Virtual Branches (v0.4.0) - ✅ COMPLETE
+### Phase 4: Virtual Branch + CLI (v0.4.0) - ✅ COMPLETE
 
-- CLI `-b/--branch` parameter support ✅
-- Virtual branch commit isolation ✅
-- Cross-branch merge (`--source`) ✅
-- Branch commit history tracking ✅
-- Auto-create branch when specified ✅
+- [x] CLI `-b/--branch` parameter support
+- [x] Virtual branch commit isolation
+- [x] Cross-branch merge (`--source`)
+- [x] Branch commit history tracking
+- [x] Auto-create branch when specified
+- [x] `--cwd` working directory option
+
+### Phase 5: Worktree System (v0.5.0) - ✅ COMPLETE
+
+- [x] `giv worktree start` creates isolated workspace
+- [x] `giv worktree list` lists worktrees
+- [x] `giv worktree finish` completes and merges
+- [x] `giv worktree clean` cleans orphaned directories
+- [x] Each worktree has independent `.giv` storage
+- [x] Complete file isolation between worktrees
+
+### Phase 6: AI Session Management (v0.6.0) - ✅ COMPLETE
+
+- [x] `giv ai new` creates new session
+- [x] `giv ai list` lists all sessions
+- [x] `giv ai submit` submits session
+- [x] `giv ai abort` aborts session
+- [x] `giv ai sync` syncs session
+- [x] Session state tracking
+
+### Phase 7: Stabilization & Optimization (v0.7.0) - IN PROGRESS
+
+- [ ] Performance optimization
+- [ ] Error handling improvement
+- [ ] More test coverage
+- [ ] Git import/export improvement
 
 ---
 
-*Document Version: v0.3.0*
-*Last Updated: 2026-04-24*
+## Feature Comparison / 功能对比
+
+### Virtual Branch vs Worktree
+
+| Feature | Virtual Branch | Worktree |
+|---------|---------------|----------|
+| Isolation Level | File-level | Directory-level |
+| Storage | Shared .giv | Independent .giv |
+| Switching Speed | Millisecond | Requires cd |
+| Multi-terminal | ⚠️ Needs config | ✅ Native support |
+| Use Case | Single-terminal multi-branch | Multi-terminal concurrent |
+| Complexity | Low | Medium |
+
+### Version History
+
+| Version | Date | Main Features |
+|---------|------|---------------|
+| v0.1.0 | 2026-04-24 | MVP basic features |
+| v0.2.0 | 2026-04-24 | Snapshot system, merge |
+| v0.3.0 | 2026-04-27 | Conflict resolution, undo/redo |
+| v0.4.0 | 2026-04-28 | CLI virtual branches |
+| v0.5.0 | 2026-04-29 | Worktree system |
+| v0.6.0 | 2026-04-29 | AI session management |
+
+---
+
+*Document Version: v0.5.0*
+*Last Updated: 2026-04-29*

@@ -9,8 +9,10 @@
 3. [分支操作](#3-分支操作)
 4. [合并操作](#4-合并操作)
 5. [冲突解决](#5-冲突解决)
-6. [虚拟分支](#6-虚拟分支)
-7. [撤销与重做](#7-撤销与重做)
+6. [工作树 (Worktree)](#6-工作树-worktree)
+7. [AI 会话管理](#7-ai-会话管理)
+8. [虚拟分支](#8-虚拟分支)
+9. [撤销与重做](#9-撤销与重做)
 
 ---
 
@@ -24,6 +26,9 @@ giv init
 
 # 在指定目录初始化
 giv init /path/to/project
+
+# 指定工作目录（从任意位置指定仓库路径）
+giv --cwd /path/to/repo status
 ```
 
 ### 1.2 基本工作流程 / Basic Workflow
@@ -61,6 +66,9 @@ giv log
 ```bash
 # 查看工作目录状态
 giv status
+
+# 从其他目录查看状态
+giv --cwd /path/to/repo status
 
 # 输出示例：
 # On branch main
@@ -211,13 +219,199 @@ giv abort
 
 ---
 
-## 6. 虚拟分支 / Virtual Branches
+## 6. 工作树 (Worktree)
 
-### 6.1 虚拟分支概念 / Virtual Branch Concept
+### 6.1 工作树概念 / Worktree Concept
 
-虚拟分支在不创建真实 Git 分支的情况下实现文件级隔离。每个虚拟分支维护独立的提交历史和工作目录状态。
+工作树是 Giv 的物理隔离机制，为每个 AI 终端创建完全独立的工作目录。与虚拟分支不同，工作树：
+- 每个工作树有独立的 `.giv` 存储
+- 完全的文件隔离（物理目录分离）
+- 支持真正的多终端并发操作
+- 基于 Git Worktree 理念但更加强大
 
-### 6.2 使用虚拟分支 / Using Virtual Branches
+### 6.2 创建工作树 / Create Worktree
+
+```bash
+# 创建基于 main 分支的工作树
+giv worktree start session-a
+
+# 创建基于指定分支的工作树
+giv worktree start session-b --base feature-branch
+
+# 进入工作树目录
+cd worktrees/session-a
+```
+
+### 6.3 列出工作树 / List Worktrees
+
+```bash
+# 列出所有工作树
+giv worktree list
+
+# 输出示例：
+# Giv Worktrees in /path/to/repo:
+#
+#   session-a -> "/path/to/repo/worktrees/session-a" [main]
+#   session-b -> "/path/to/repo/worktrees/session-b" [feature-branch]
+```
+
+### 6.4 完成工作树 / Finish Worktree
+
+```bash
+# 完成工作树并合并到主仓库
+giv worktree finish session-a
+
+# 完成后：
+# - 自动检测冲突
+# - 复制工作树文件到主仓库
+# - 暂存所有更改
+# - 清理工作树元数据
+```
+
+### 6.5 清理孤立工作树 / Clean Orphaned Worktrees
+
+```bash
+# 清理孤立的工作树目录
+giv worktree clean
+```
+
+### 6.6 工作树工作流 / Worktree Workflow
+
+```bash
+# 终端 A: 创建并进入工作树
+giv worktree start session-a
+cd worktrees/session-a
+echo "Feature A" > feature_a.txt
+giv commit -m "Add feature A"
+
+# 终端 B: 创建另一个工作树
+giv worktree start session-b
+cd worktrees/session-b
+echo "Feature B" > feature_b.txt
+giv commit -m "Add feature B"
+
+# 完成 session-a 并合并
+cd /path/to/main-repo
+giv worktree finish session-a
+giv commit -m "Merge feature A"
+```
+
+### 6.7 工作树 vs 虚拟分支
+
+| 特性 | 工作树 (Worktree) | 虚拟分支 (-b) |
+|------|------------------|--------------|
+| 隔离方式 | 物理目录分离 | 命令行参数隔离 |
+| 存储 | 独立 .giv 目录 | 共享 .giv 目录 |
+| 多终端支持 | ✅ 完美支持 | ⚠️ 需环境变量 |
+| 切换速度 | 需 cd 命令 | 毫秒级 |
+| 复杂度 | 较高（目录管理） | 较低（纯命令行） |
+| 适用场景 | 多终端并发 | 单终端多分支 |
+
+---
+
+## 7. AI 会话管理 / AI Session Management
+
+### 7.1 创建新会话 / Create New Session
+
+```bash
+# 创建新 AI 会话
+giv ai new "实现用户登录功能"
+
+# 指定基于的分支
+giv ai new "实现支付功能" --base feature-branch
+
+# 输出示例：
+# Created AI session: abc12345
+#   Description: 实现用户登录功能
+#   Branch: abc12345
+#   Worktree: .giv/worktrees/abc12345
+#
+# To start working:
+#   cd /path/to/repo
+#   giv branch switch abc12345
+#   # Make your changes, then:
+#   giv commit -m 'your changes'
+```
+
+### 7.2 列出所有会话 / List All Sessions
+
+```bash
+# 列出所有活动的 AI 会话
+giv ai list
+
+# 输出示例：
+# Active AI Sessions:
+# ID       Description          Branch          Status
+# ----------------------------------------------------------------------
+# abc1234  实现用户登录功能      abc12345        active
+# def5678  实现支付功能          def56789        active
+```
+
+### 7.3 提交会话 / Submit Session
+
+```bash
+# 提交会话更改到父分支
+giv ai submit abc12345 -m "实现用户登录功能"
+
+# 此操作：
+# - 将当前分支的提交合并到父分支
+# - 更新主仓库的工作目录
+# - 记录操作历史
+```
+
+### 7.4 中止会话 / Abort Session
+
+```bash
+# 中止并丢弃会话
+giv ai abort abc12345
+
+# 此操作：
+# - 丢弃所有未提交的更改
+# - 删除会话分支
+# - 可通过 giv undo 恢复
+```
+
+### 7.5 同步会话 / Sync Session
+
+```bash
+# 同步会话与父分支
+giv ai sync abc12345
+
+# 此操作：
+# - 获取父分支的最新更改
+# - 合并到当前会话分支
+# - 解决可能的冲突
+```
+
+### 7.6 AI 会话工作流 / AI Session Workflow
+
+```bash
+# 1. 创建新会话
+giv ai new "实现搜索功能"
+
+# 2. 开始工作（自动切换到会话分支）
+giv branch switch <session-id>
+
+# 3. 编写代码
+echo "search logic" > search.rs
+giv commit -m "Add search functionality"
+
+# 4. 提交到主分支
+giv ai submit <session-id> -m "实现搜索功能"
+
+# 或者中止会话（放弃更改）
+giv ai abort <session-id>
+```
+
+---
+
+## 8. 虚拟分支 / Virtual Branches
+
+### 8.1 虚拟分支概念 / Virtual Branch Concept
+
+虚拟分支通过 `-b/--branch` 参数实现文件级隔离，适合单终端多分支场景。
+
+### 8.2 使用虚拟分支 / Using Virtual Branches
 
 ```bash
 # 使用 -b/--branch 参数指定虚拟分支
@@ -230,29 +424,27 @@ giv -b session-a status
 giv -b session-a log
 ```
 
-### 6.3 跨分支合并 / Cross-branch Merge
+### 8.3 跨分支合并 / Cross-branch Merge
 
 ```bash
 # 在 session-b 中合并 session-a 的提交
 giv -b session-b merge --source session-a
 ```
 
-### 6.4 虚拟分支工作流 / Virtual Branch Workflow
+### 8.4 虚拟分支工作流 / Virtual Branch Workflow
 
 ```bash
 # 终端 1: 在 session-a 中工作
-giv -b session-a add feature_a.txt
 giv -b session-a commit -m "Add feature A"
 
 # 终端 2: 在 session-b 中工作（隔离）
-giv -b session-b add feature_b.txt
 giv -b session-b commit -m "Add feature B"
 
 # 将 session-a 合并到 session-b
 giv -b session-b merge --source session-a
 ```
 
-### 6.5 分支隔离 / Branch Isolation
+### 8.5 分支隔离 / Branch Isolation
 
 每个虚拟分支维护：
 - **独立的暂存区**：在一个分支暂存的文件不会出现在其他分支
@@ -261,9 +453,9 @@ giv -b session-b merge --source session-a
 
 ---
 
-## 7. 撤销与重做 / Undo and Redo
+## 9. 撤销与重做 / Undo and Redo
 
-### 7.1 撤销 / Undo
+### 9.1 撤销 / Undo
 
 ```bash
 # 撤销上一个操作
@@ -276,8 +468,9 @@ giv undo
 - 切换分支
 - 合并操作
 - 解决冲突
+- 中止会话
 
-### 7.2 重做 / Redo
+### 9.2 重做 / Redo
 
 ```bash
 # 重做上一个撤销的操作
@@ -294,11 +487,21 @@ giv --help
 giv <command> --help
 ```
 
+### Q: 如何使用工作树？
+```bash
+giv worktree start <name>
+cd worktrees/<name>
+```
+
 ### Q: 如何使用虚拟分支？
 使用 `-b` 或 `--branch` 参数指定虚拟分支：
 ```bash
 giv -b session-a commit -m "message"
 ```
+
+### Q: 工作树和虚拟分支有什么区别？
+- **工作树**：物理隔离，每个终端有独立目录
+- **虚拟分支**：命令行隔离，适合单终端多分支
 
 ### Q: Giv 是否兼容 Git？
 是的，Giv 提供了 Git 兼容层，可以导入和导出标准 Git 仓库。
@@ -310,34 +513,70 @@ Giv 使用虚拟分支技术，分支切换是即时完成的，无需磁盘操�
 
 ## 命令速查表 / Command Cheat Sheet
 
+### 基础命令
+
 | 命令 | 说明 |
 |------|------|
 | `giv init` | 初始化仓库 |
 | `giv status` | 查看状态 |
 | `giv log` | 查看日志 |
 | `giv commit -m <msg>` | 提交更改 |
+| `giv --cwd <path>` | 指定工作目录 |
+
+### 分支命令
+
+| 命令 | 说明 |
+|------|------|
 | `giv branch list` | 列出分支 |
 | `giv branch create <name>` | 创建分支 |
 | `giv branch switch <name>` | 切换分支 |
 | `giv branch delete <name>` | 删除分支 |
 | `giv diff <b1> <b2>` | 对比分支 |
+
+### 合并命令
+
+| 命令 | 说明 |
+|------|------|
 | `giv merge <branch>` | 合并分支 |
 | `giv merge --source <branch>` | 从虚拟分支合并 |
 | `giv conflict` | 查看冲突 |
 | `giv abort` | 放弃合并 |
-| `giv undo` | 撤销操作 |
-| `giv redo` | 重做操作 |
-| `giv -b <name> <cmd>` | 使用虚拟分支 |
 
-### 虚拟分支示例 / Virtual Branch Examples
+### 工作树命令
 
 | 命令 | 说明 |
 |------|------|
-| `giv -b session-a status` | 查看 session-a 的状态 |
-| `giv -b session-a commit -m "msg"` | 提交到 session-a |
-| `giv -b session-b merge --source session-a` | 将 session-a 合并到 session-b |
+| `giv worktree start <name>` | 创建工作树 |
+| `giv worktree list` | 列出工作树 |
+| `giv worktree finish <name>` | 完成工作树 |
+| `giv worktree clean` | 清理孤立工作树 |
+
+### AI 会话命令
+
+| 命令 | 说明 |
+|------|------|
+| `giv ai new <desc>` | 创建新会话 |
+| `giv ai list` | 列出所有会话 |
+| `giv ai submit <id> -m <msg>` | 提交会话 |
+| `giv ai abort <id>` | 中止会话 |
+| `giv ai sync <id>` | 同步会话 |
+
+### 虚拟分支命令
+
+| 命令 | 说明 |
+|------|------|
+| `giv -b <name> status` | 查看分支状态 |
+| `giv -b <name> commit -m <msg>` | 提交到分支 |
+| `giv -b <name> merge --source <src>` | 合并分支 |
+
+### 其他命令
+
+| 命令 | 说明 |
+|------|------|
+| `giv undo` | 撤销操作 |
+| `giv redo` | 重做操作 |
 
 ---
 
-*文档版本: v0.4.0*
-*最后更新: 2026-04-28*
+*文档版本: v0.4.2*
+*最后更新: 2026-04-29*

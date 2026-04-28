@@ -28,7 +28,7 @@ pub async fn execute(message: String, virtual_branch: Option<String>) -> Result<
 
     println!(
         "[{} {}] {}",
-        repo.get_current_branch().await?,
+        repo.get_effective_branch().await?,
         &commit.id[..8],
         message
     );

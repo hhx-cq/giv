@@ -4,45 +4,15 @@ use crate::core::repository::Repository;
 use anyhow::Context;
 use crate::error::Result;
 
-/// Get the current working directory with fallback heuristics
+/// Get the current working directory - prefers the actual command-line directory
 fn get_working_directory() -> std::path::PathBuf {
-    // First try standard current_dir
+    // ALWAYS use the actual current working directory from the command line
+    // This is critical for proper directory handling when user specifies a path
     if let Ok(cwd) = std::env::current_dir() {
-        // FIRST: Check if .giv exists at current directory (highest priority)
-        if cwd.join(".giv").is_dir() {
-            return cwd;
-        }
-
-        // SECOND: Check if cwd contains typical project files (Cargo.toml, package.json, etc.)
-        let has_project = cwd.join("Cargo.toml").exists()
-            || cwd.join("package.json").exists()
-            || cwd.join(".git").exists()
-            || cwd.join("src").exists();
-
-        if has_project {
-            return cwd;
-        }
-
-        // THIRD: Try parent directories for a valid project root
-        let mut current = cwd.as_path();
-        while let Some(parent) = current.parent() {
-            let parent_path = std::path::PathBuf::from(parent);
-            if parent_path.join("Cargo.toml").exists()
-                || parent_path.join("package.json").exists()
-                || parent_path.join(".git").exists()
-                || parent_path.join("src").exists()
-            {
-                eprintln!("Note: Using project root at {:?}", parent_path);
-                return parent_path;
-            }
-            current = parent;
-        }
-
-        // FOURTH: Return cwd as-is
         return cwd;
     }
 
-    // Fallback to executable directory (should rarely happen)
+    // Fallback only if current_dir fails
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             return dir.to_path_buf();

@@ -7,3 +7,4 @@ pub mod log;
 pub mod merge;
 pub mod session;
 pub mod status;
+pub mod worktree;

@@ -17,6 +17,11 @@ pub struct Cli {
     #[arg(short = 'b', long = "branch", global = true, alias = "virtual-branch")]
     pub branch: Option<String>,
 
+    /// Set the current working directory (useful when called from different directory)
+    /// Example: giv --cwd /path/to/repo status
+    #[arg(short = 'C', long = "cwd", global = true)]
+    pub cwd: Option<std::path::PathBuf>,
+
     #[command(subcommand)]
     pub command: Commands,
 }
@@ -106,6 +111,38 @@ pub enum Commands {
         #[arg(short, long, default_value = "10")]
         limit: usize,
     },
+
+    /// Worktree operations for physical branch isolation
+    Worktree {
+        #[command(subcommand)]
+        subcommand: WorktreeCommands,
+    },
+}
+
+/// Worktree subcommands
+#[derive(Subcommand, Debug)]
+pub enum WorktreeCommands {
+    /// Start a new worktree (creates isolated workspace for a branch)
+    Start {
+        /// Worktree/branch name
+        name: String,
+
+        /// Base branch to create from (default: main)
+        #[arg(long)]
+        base: Option<String>,
+    },
+
+    /// List all worktrees
+    List,
+
+    /// Finish a worktree (merge and cleanup options)
+    Finish {
+        /// Worktree name
+        name: String,
+    },
+
+    /// Clean orphaned worktree directories
+    Clean,
 }
 
 /// Branch subcommands
