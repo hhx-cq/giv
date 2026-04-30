@@ -300,5 +300,5 @@ Giv's design enables:
 
 ---
 
-*Document Version: v0.5.0*
-*Last Updated: 2026-04-29*
+*Document Version: v0.5.1*
+*Last Updated: 2026-04-30*

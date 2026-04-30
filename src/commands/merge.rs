@@ -185,6 +185,41 @@ pub async fn resolve_conflict(file_path: &str, resolution: ConflictResolution, v
     Ok(())
 }
 
+/// Resolve all conflicts in a merge with a specific strategy
+pub async fn resolve_all_conflicts(_source: &str, _target: &str, resolution: ConflictResolution, virtual_branch: Option<String>) -> Result<()> {
+    let repo = Repository::discover().await.context("Failed to discover repository")?;
+    
+    // Set virtual branch if provided
+    if let Some(branch) = virtual_branch {
+        repo.set_virtual_branch(Some(branch));
+    }
+    
+    // Get current merge state - collect conflict paths first to avoid holding read lock
+    // while calling resolve_file_conflict (which needs write lock)
+    let conflict_paths: Vec<String> = repo.get_merge_state()
+        .map(|state| state.conflicts.iter().map(|c| c.path.clone()).collect())
+        .unwrap_or_default();
+    
+    if conflict_paths.is_empty() {
+        if repo.get_merge_state().is_none() {
+            println!("No active merge in progress.");
+        } else {
+            println!("No conflicts to resolve.");
+        }
+        return Ok(());
+    }
+    
+    // Resolve each conflict with the specified strategy
+    for path in &conflict_paths {
+        repo.resolve_file_conflict(path, resolution.clone()).await?;
+        println!("Resolved conflict in '{}' using {:?}.", path, resolution);
+    }
+    
+    println!("All conflicts resolved.");
+    
+    Ok(())
+}
+
 /// Abort an in-progress merge
 pub async fn abort_merge(virtual_branch: Option<String>) -> Result<()> {
     let repo = Repository::discover().await.context("Failed to discover repository")?;

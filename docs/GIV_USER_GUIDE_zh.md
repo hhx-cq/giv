@@ -151,10 +151,10 @@ giv branch delete feature-branch --force
 
 ```bash
 # 将分支合并到当前分支
-giv merge feature-branch
+giv merge --source feature-branch
 
-# 指定目标分支
-giv merge feature-branch --into main
+# 指定目标分支（跨分支合并）
+giv merge --source feature-branch --into main
 ```
 
 ### 4.2 合并类型 / Merge Types
@@ -191,11 +191,14 @@ giv merge feature-branch --show-conflicts
 ### 5.2 解决冲突 / Resolve Conflicts
 
 ```bash
-# 使用 "ours"（当前分支）版本解决
-giv merge feature-branch --resolve conflicting-file.txt --strategy ours
+# 使用 "ours"（当前分支）版本解决所有冲突
+giv merge --resolve ours --source feature-branch --into main
 
-# 使用 "theirs"（合并来源分支）版本解决
-giv merge feature-branch --resolve conflicting-file.txt --strategy theirs
+# 使用 "theirs"（合并来源分支）版本解决所有冲突
+giv merge --resolve theirs --source feature-branch --into main
+
+# 解决特定文件的冲突
+giv merge --resolve-file conflicting-file.txt --strategy ours --source feature-branch --into main
 ```
 
 ### 5.3 放弃合并 / Abort Merge
@@ -409,7 +412,7 @@ giv ai abort <session-id>
 
 ### 8.1 虚拟分支概念 / Virtual Branch Concept
 
-虚拟分支通过 `-b/--branch` 参数实现文件级隔离，适合单终端多分支场景。
+虚拟分支通过 `-b/--branch` 参数实现文件级隔离。每个虚拟分支拥有独立的暂存区和提交历史，适合多分支开发场景。
 
 ### 8.2 使用虚拟分支 / Using Virtual Branches
 
@@ -428,7 +431,7 @@ giv -b session-a log
 
 ```bash
 # 在 session-b 中合并 session-a 的提交
-giv -b session-b merge --source session-a
+giv -b session-b merge --source session-a --into session-b
 ```
 
 ### 8.4 虚拟分支工作流 / Virtual Branch Workflow
@@ -441,7 +444,7 @@ giv -b session-a commit -m "Add feature A"
 giv -b session-b commit -m "Add feature B"
 
 # 将 session-a 合并到 session-b
-giv -b session-b merge --source session-a
+giv -b session-b merge --source session-a --into session-b
 ```
 
 ### 8.5 分支隔离 / Branch Isolation
@@ -537,9 +540,9 @@ Giv 使用虚拟分支技术，分支切换是即时完成的，无需磁盘操�
 
 | 命令 | 说明 |
 |------|------|
-| `giv merge <branch>` | 合并分支 |
-| `giv merge --source <branch>` | 从虚拟分支合并 |
-| `giv conflict` | 查看冲突 |
+| `giv merge --source <branch>` | 从源分支合并 |
+| `giv merge --source <src> --into <target>` | 跨分支合并 |
+| `giv merge --resolve ours/theirs` | 解决所有冲突 |
 | `giv abort` | 放弃合并 |
 
 ### 工作树命令
@@ -567,7 +570,7 @@ Giv 使用虚拟分支技术，分支切换是即时完成的，无需磁盘操�
 |------|------|
 | `giv -b <name> status` | 查看分支状态 |
 | `giv -b <name> commit -m <msg>` | 提交到分支 |
-| `giv -b <name> merge --source <src>` | 合并分支 |
+| `giv -b <name> merge --source <src> --into <target>` | 合并分支 |
 
 ### 其他命令
 
@@ -578,5 +581,5 @@ Giv 使用虚拟分支技术，分支切换是即时完成的，无需磁盘操�
 
 ---
 
-*文档版本: v0.4.2*
-*最后更新: 2026-04-29*
+*文档版本: v0.5.1*
+*最后更新: 2026-04-30*

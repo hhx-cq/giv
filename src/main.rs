@@ -44,6 +44,15 @@ async fn main() -> Result<()> {
     }
     
     let virtual_branch = cli.branch.clone();
+    
+    // If -b/--branch is specified, set up and cd into the virtual branch workdir.
+    // This ensures each terminal sees its own isolated files.
+    if let Some(ref branch) = cli.branch {
+        if let Ok(repo) = Repository::discover().await {
+            let _ = repo.setup_virtual_branch_workdir(branch).await;
+            // setup_virtual_branch_workdir() already cds into the workdir
+        }
+    }
 
     // Initialize logging
     tracing_subscriber::registry()
@@ -62,8 +71,34 @@ async fn main() -> Result<()> {
             let target = into.clone().unwrap_or_else(|| virtual_branch.clone().unwrap_or_else(|| "main".to_string()));
             if show_conflicts {
                 merge::show_conflicts(&source, &target, virtual_branch.clone()).await?;
-            } else if let Some(file) = resolve {
-                merge::resolve_conflict(&file, merge::ConflictResolution::Ours, virtual_branch.clone()).await?;
+            } else if let Some(resolution_str) = resolve {
+                // Parse resolution strategy: "ours", "theirs", or file path
+                // Format: --resolve ours  or  --resolve theirs  or  --resolve <file>
+                let (resolution, file_path) = match resolution_str.as_str() {
+                    "ours" => (merge::ConflictResolution::Ours, None),
+                    "theirs" => (merge::ConflictResolution::Theirs, None),
+                    file_path => {
+                        // Check if format is "strategy:file" like "theirs:test.txt"
+                        if let Some((strategy, file)) = file_path.split_once(':') {
+                            let res = match strategy {
+                                "ours" => merge::ConflictResolution::Ours,
+                                "theirs" => merge::ConflictResolution::Theirs,
+                                _ => merge::ConflictResolution::Custom(std::fs::read_to_string(file_path)?),
+                            };
+                            (res, Some(file.to_string()))
+                        } else {
+                            // Default to Ours if just a file path is provided (backward compatibility)
+                            (merge::ConflictResolution::Ours, Some(file_path.to_string()))
+                        }
+                    }
+                };
+                
+                if let Some(file) = file_path {
+                    merge::resolve_conflict(&file, resolution, virtual_branch.clone()).await?;
+                } else {
+                    // Resolve all conflicts with the specified strategy
+                    merge::resolve_all_conflicts(&source, &target, resolution, virtual_branch.clone()).await?;
+                }
             } else {
                 let result = merge::merge(&source, &target, virtual_branch.clone()).await?;
                 merge::visualize_merge_result(&result);

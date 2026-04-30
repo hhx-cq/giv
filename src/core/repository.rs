@@ -114,6 +114,8 @@ impl MergeOptions {
 #[derive(Clone)]
 pub struct Repository {
     path: PathBuf,
+    /// Working directory for file operations (defaults to repo root, can be virtual branch workdir)
+    workdir: Arc<parking_lot::RwLock<PathBuf>>,
     store: Arc<ObjectStore>,
     repo_store: Arc<RepoStore>,
     snapshot_manager: Arc<SnapshotManager>,
@@ -178,6 +180,11 @@ impl Repository {
         &self.repo_store
     }
 
+    /// Get the current merge state if any
+    pub fn get_merge_state(&self) -> Option<MergeState> {
+        self.inner.read().merge_state.clone()
+    }
+
     /// Get the current working directory - prefers the actual command-line directory
     fn get_working_directory() -> Result<PathBuf> {
         // ALWAYS use the actual current working directory from the command line
@@ -203,12 +210,29 @@ impl Repository {
     }
 
     /// Find repository at given path
-    /// FIRST checks the exact path, then walks up to parent directories
+    /// FIRST checks the exact path, then walks up to parent directories.
+    /// Also detects if `path` is inside `.giv/virtual-branches/<branch>/` and sets workdir accordingly.
     pub async fn find(path: &Path) -> Result<Self> {
+        // Store original path to check for virtual branch workdir
+        let original_path = path;
+
         // First, check if .giv exists exactly at this path (not in parents)
         let giv_dir = path.join(".giv");
         if giv_dir.is_dir() {
-            return Self::open(path).await;
+            let repo = Self::open(path).await?;
+
+            // Check if original_path is inside .giv/virtual-branches/<branch>/
+            if let Some(workdir) = Self::find_virtual_branch_workdir(original_path) {
+                repo.set_workdir(workdir.clone());
+                // Extract branch name from workdir path (e.g., "session-a")
+                if let Some(branch_name) = workdir.file_name().and_then(|n| n.to_str()) {
+                    repo.set_virtual_branch(Some(branch_name.to_string()));
+                }
+                // Restore working directory from branch snapshot
+                let _ = repo.restore_current_branch_workdir().await;
+            }
+
+            return Ok(repo);
         }
 
         // Then walk up to parent directories
@@ -216,7 +240,20 @@ impl Repository {
         loop {
             let giv_dir = current.join(".giv");
             if giv_dir.is_dir() {
-                return Self::open_or_init(giv_dir.parent().unwrap()).await;
+                let repo = Self::open_or_init(giv_dir.parent().unwrap()).await?;
+
+                // Check if original `path` is inside `.giv/virtual-branches/`
+                if let Some(workdir) = Self::find_virtual_branch_workdir(original_path) {
+                    repo.set_workdir(workdir.clone());
+                    // Extract branch name from workdir path
+                    if let Some(branch_name) = workdir.file_name().and_then(|n| n.to_str()) {
+                        repo.set_virtual_branch(Some(branch_name.to_string()));
+                    }
+                    // Restore working directory from branch snapshot
+                    let _ = repo.restore_current_branch_workdir().await;
+                }
+
+                return Ok(repo);
             }
 
             current = match current.parent() {
@@ -225,6 +262,22 @@ impl Repository {
                     return Err(GivError::RepositoryNotFound.into());
                 }
             };
+        }
+    }
+
+    /// Helper: find the virtual branch workdir from a path.
+    /// Walks up from `path` to find `.giv/virtual-branches/<branch>/`.
+    /// Returns `Some(workdir)` if found, else `None`.
+    fn find_virtual_branch_workdir(path: &Path) -> Option<PathBuf> {
+        let mut current = path;
+        loop {
+            if let Some(parent) = current.parent() {
+                if parent.file_name()?.to_string_lossy() == "virtual-branches" {
+                    // `current` is the branch directory (e.g., `session-a/`)
+                    return Some(current.to_path_buf());
+                }
+            }
+            current = current.parent()?;
         }
     }
 
@@ -259,6 +312,7 @@ impl Repository {
 
         Ok(Self {
             path: path.to_path_buf(),
+            workdir: Arc::new(parking_lot::RwLock::new(path.to_path_buf())),
             store: Arc::new(store),
             repo_store: Arc::new(repo_store),
             snapshot_manager: Arc::new(snapshot_manager),
@@ -309,6 +363,7 @@ impl Repository {
 
         Ok(Self {
             path: path.to_path_buf(),
+            workdir: Arc::new(parking_lot::RwLock::new(path.to_path_buf())),
             store: Arc::new(store),
             repo_store: Arc::new(repo_store),
             snapshot_manager: Arc::new(snapshot_manager),
@@ -370,6 +425,53 @@ impl Repository {
         
         let mut inner = self.inner.write();
         inner.virtual_branch = branch.filter(|b| !b.is_empty());
+    }
+
+    /// Get the working directory for file operations
+    /// Defaults to repo root; for virtual branches, returns the isolated workdir
+    pub fn get_workdir(&self) -> PathBuf {
+        self.workdir.read().clone()
+    }
+
+    /// Set the working directory for file operations
+    pub fn set_workdir(&self, dir: PathBuf) {
+        *self.workdir.write() = dir;
+    }
+
+    /// Set up isolated working directory for a virtual branch.
+    /// Creates .giv/virtual-branches/<branch_name>/ and populates it from the branch snapshot.
+    /// Also updates self.workdir and cd's the process into that directory.
+    pub async fn setup_virtual_branch_workdir(&self, branch_name: &str) -> Result<()> {
+        let vbranch_dir = self.path.join(".giv").join("virtual-branches").join(branch_name);
+
+        // Create directory if it doesn't exist
+        if !vbranch_dir.exists() {
+            std::fs::create_dir_all(&vbranch_dir)?;
+
+            // Populate from branch snapshot (only if branch has commits)
+            let snapshot = self.load_branch_snapshot(branch_name).await?;
+            if let Some(ref snap) = snapshot {
+                for file in &snap.files {
+                    let file_path = vbranch_dir.join(&file.path);
+                    if let Some(parent) = file_path.parent() {
+                        std::fs::create_dir_all(parent)?;
+                    }
+                    if let Ok(obj) = self.store.get(&file.blob_id).await {
+                        if let Some(content) = obj.as_blob() {
+                            let _ = std::fs::write(&file_path, content);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Update workdir in this Repository instance
+        self.set_workdir(vbranch_dir.clone());
+
+        // Also cd the process so the user sees the isolated files
+        let _ = std::env::set_current_dir(&vbranch_dir);
+
+        Ok(())
     }
 
     /// List all branches
@@ -524,6 +626,54 @@ impl Repository {
         Ok(())
     }
 
+    /// Restore current branch's snapshot to the workdir (for virtual branch isolation).
+    /// Only restores files that do NOT already exist (preserves local changes).
+    async fn restore_current_branch_workdir(&self) -> Result<()> {
+        let branch = self.get_effective_branch().await?;
+        if let Some(snapshot) = self.load_branch_snapshot(&branch).await? {
+            let workdir = self.get_workdir();
+            for file in &snapshot.files {
+                let file_path = workdir.join(&file.path);
+                if !file_path.exists() {
+                    if let Some(parent) = file_path.parent() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                    if let Ok(obj) = self.store.get(&file.blob_id).await {
+                        if let Some(data) = obj.as_blob() {
+                            let _ = std::fs::write(&file_path, data);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Force-restore current branch's snapshot to the workdir, overwriting existing files.
+    /// Used after merge to ensure workdir reflects the merged state.
+    async fn force_restore_workdir(&self) -> Result<()> {
+        let branch = self.get_effective_branch().await?;
+        if let Some(snapshot) = self.load_branch_snapshot(&branch).await? {
+            let workdir = self.get_workdir();
+            for file in &snapshot.files {
+                let file_path = workdir.join(&file.path);
+                if let Some(parent) = file_path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                // Remove file first to ensure clean write
+                if file_path.exists() {
+                    std::fs::remove_file(&file_path)?;
+                }
+                if let Ok(obj) = self.store.get(&file.blob_id).await {
+                    if let Some(data) = obj.as_blob() {
+                        std::fs::write(&file_path, data)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Delete a branch
     pub async fn delete_branch(&self, name: &str) -> Result<()> {
         if name == self.get_current_branch().await? {
@@ -558,7 +708,7 @@ impl Repository {
         let head2 = commits2.first();
 
         match (head1, head2) {
-            (Some(c1), Some(c2)) => {
+            (Some(_c1), Some(_c2)) => {
                 let snapshot1 = self.load_branch_snapshot(branch1).await?;
                 let snapshot2 = self.load_branch_snapshot(branch2).await?;
 
@@ -590,23 +740,40 @@ impl Repository {
         }
     }
 
-    /// Get commits for a branch
+    /// Get commits for a branch (DFS traversal, handles merge commits)
     async fn get_branch_commits(&self, branch_name: &str) -> Result<Vec<Commit>> {
         let branch = self.repo_store.load_branch(branch_name).ok();
         let head = branch.and_then(|b| b.head);
 
         let mut commits = Vec::new();
         let mut visited = std::collections::HashSet::new();
-        let mut current = head.unwrap_or_default();
+        let mut stack: Vec<String> = Vec::new();
 
-        while !current.is_empty() && !visited.contains(&current) {
+        let head = head.unwrap_or_default();
+        if head.is_empty() {
+            return Ok(commits);
+        }
+        stack.push(head);
+
+        while !stack.is_empty() {
+            let current = stack.pop().unwrap();
+
+            if visited.contains(&current) {
+                continue;
+            }
             visited.insert(current.clone());
 
             if let Ok(commit) = self.repo_store.load_commit(&current) {
                 commits.push(commit.clone());
-                current = commit.parents.first().cloned().unwrap_or_default();
-            } else {
-                break;
+
+                // Push parents in reverse order so first parent is processed first (DFS)
+                let mut parents: Vec<String> = commit.parents.clone();
+                parents.reverse();
+                for parent in parents {
+                    if !visited.contains(&parent) && !parent.is_empty() {
+                        stack.push(parent);
+                    }
+                }
             }
         }
 
@@ -742,19 +909,23 @@ impl Repository {
             }
         }
         
-        for entry in WalkDir::new(&self.path)
+        let workdir = self.get_workdir();
+        let inside_vb = workdir.to_string_lossy().contains("virtual-branches");
+        for entry in WalkDir::new(&workdir)
             .follow_links(false)
             .into_iter()
             .filter_map(|e| e.ok())
         {
             let path = entry.path();
 
-            if path.to_string_lossy().contains(".giv") {
+            // Skip .giv data directory, but NOT files inside .giv/virtual-branches/<branch>/
+            // (those ARE valid working files for virtual branches).
+            if !inside_vb && path.to_string_lossy().contains(".giv") {
                 continue;
             }
 
             if path.is_file() {
-                let relative = path.strip_prefix(&self.path)
+                let relative = path.strip_prefix(&workdir)
                     .unwrap_or(path)
                     .to_path_buf();
 
@@ -793,7 +964,7 @@ impl Repository {
                 });
             }
         }
-        
+
         // Save to branch-specific staging
         self.repo_store.save_branch_staging(&effective_branch, &staged)?;
         Ok(())
@@ -813,20 +984,23 @@ impl Repository {
         let gitignore = GitIgnore::from_directory(&self.path);
         let mut modified = Vec::new();
 
-        for entry in WalkDir::new(&self.path)
+        let workdir = self.get_workdir();
+        let inside_vb = workdir.to_string_lossy().contains("virtual-branches");
+        for entry in WalkDir::new(&workdir)
             .follow_links(false)
             .into_iter()
             .filter_map(|e| e.ok())
         {
             let path = entry.path();
 
-            // Skip .giv directory
-            if path.to_string_lossy().contains(".giv") {
+            // Skip .giv directory (the Giv data directory), but NOT files inside
+            // .giv/virtual-branches/<branch>/ (those ARE valid working files).
+            if !inside_vb && path.to_string_lossy().contains(".giv") {
                 continue;
             }
 
             // Skip ignored files
-            let relative = path.strip_prefix(&self.path)
+            let relative = path.strip_prefix(&workdir)
                 .unwrap_or(path)
                 .to_path_buf();
             if gitignore.should_ignore(&relative, &self.path) {
@@ -859,47 +1033,42 @@ impl Repository {
 
         // Get files from branch snapshot (already committed)
         let mut committed_files: HashSet<String> = HashSet::new();
-        eprintln!("DEBUG: get_untracked_files for branch '{}'", effective_branch);
         
         let branch_snapshot = self.load_branch_snapshot(&effective_branch).await;
-        eprintln!("DEBUG: load_branch_snapshot result: {:?}", branch_snapshot);
         
         if let Ok(Some(snapshot)) = branch_snapshot {
-            eprintln!("DEBUG: snapshot has {} files", snapshot.files.len());
             for file in &snapshot.files {
                 let path_str = file.path.to_string_lossy().to_string();
-                eprintln!("DEBUG: committed file: {}", path_str);
                 committed_files.insert(path_str);
             }
-        } else {
-            eprintln!("DEBUG: no snapshot found for branch '{}'", effective_branch);
         }
 
-        for entry in WalkDir::new(&self.path)
+        let workdir = self.get_workdir();
+        let inside_vb = workdir.to_string_lossy().contains("virtual-branches");
+        for entry in WalkDir::new(&workdir)
             .follow_links(false)
             .into_iter()
             .filter_map(|e| e.ok())
         {
             let path = entry.path();
 
-            // Skip .giv directory
-            if path.to_string_lossy().contains(".giv") {
+            // Skip .giv directory (the Giv data directory), but NOT files inside
+            // .giv/virtual-branches/<branch>/ (those ARE valid working files).
+            if !inside_vb && path.to_string_lossy().contains(".giv") {
                 continue;
             }
 
-            let relative = path.strip_prefix(&self.path)
+            let relative = path.strip_prefix(&workdir)
                 .unwrap_or(path)
                 .to_path_buf();
 
             // Skip ignored files
-            if gitignore.should_ignore(&relative, &self.path) {
+            if gitignore.should_ignore(&relative, &self.path()) {
                 continue;
             }
 
             if path.is_file() {
                 let path_str = relative.to_string_lossy().to_string();
-                eprintln!("DEBUG: checking file '{}', in_staged={}, in_committed={}", 
-                    path_str, staged.contains_key(&path_str), committed_files.contains(&path_str));
                 // File is untracked if it's not in staging AND not in branch snapshot
                 if !staged.contains_key(&path_str) && !committed_files.contains(&path_str) {
                     untracked.push(relative);
@@ -1060,11 +1229,14 @@ impl Repository {
 
         match (&source_head, &target_head) {
             (None, _) => {
+                // Source has no commits: reset target to source's parent (branch point)
                 if source_branch.parent.is_some() {
                     let mut updated_target = target_branch.clone();
                     updated_target.head = source_branch.parent.clone();
                     self.repo_store.save_branch(&updated_target)?;
                 }
+                // Force-restore workdir from updated branch snapshot
+                let _ = self.force_restore_workdir().await;
                 self.record_operation(Operation::Merge {
                     source: source.to_string(),
                     target: target.to_string(),
@@ -1073,9 +1245,14 @@ impl Repository {
                 Ok(MergeResult::FastForward)
             }
             (_, None) => {
+                // Target has no commits: pure fast-forward, point target head to source head
                 let mut updated_target = target_branch.clone();
-                updated_target.head = source_head;
+                updated_target.head = source_head.clone();
                 self.repo_store.save_branch(&updated_target)?;
+
+                // Force-restore workdir from updated branch snapshot
+                let _ = self.force_restore_workdir().await;
+
                 self.record_operation(Operation::Merge {
                     source: source.to_string(),
                     target: target.to_string(),
@@ -1087,10 +1264,12 @@ impl Repository {
                 Ok(MergeResult::FastForward)
             }
             (Some(src), Some(tgt)) => {
-                if self.is_ancestor(src, tgt).await? {
+                // Correct fast-forward: if target is ancestor of source, we can move target head forward
+                if self.is_ancestor(tgt, src).await? {
                     let mut updated_target = target_branch.clone();
                     updated_target.head = Some(src.clone());
                     self.repo_store.save_branch(&updated_target)?;
+                    let _ = self.force_restore_workdir().await;
                     self.record_operation(Operation::Merge {
                         source: source.to_string(),
                         target: target.to_string(),
@@ -1099,14 +1278,18 @@ impl Repository {
                     return Ok(MergeResult::FastForward);
                 }
 
-                if self.is_ancestor(tgt, src).await? {
+                // Already up-to-date: if source is ancestor of target, nothing to do
+                if self.is_ancestor(src, tgt).await? {
                     self.record_operation(Operation::Merge {
                         source: source.to_string(),
                         target: target.to_string(),
                         result: "already-up-to-date".to_string(),
                     });
-                    Ok(MergeResult::FastForward)
-                } else {
+                    return Ok(MergeResult::FastForward);
+                }
+
+                // Need three-way merge
+                {
                     // Real three-way merge needed
                     let commits_src = self.get_branch_commits(source).await?;
                     let commits_tgt = self.get_branch_commits(target).await?;
@@ -1148,6 +1331,14 @@ impl Repository {
                             let merge_commit = self.create_merge_commit(
                                 source, target, src, tgt
                             ).await?;
+                            
+                            // Update branch head
+                            let mut updated_target = target_branch.clone();
+                            updated_target.head = Some(merge_commit.id.clone());
+                            self.repo_store.save_branch(&updated_target)?;
+                            
+                            // Restore workdir from merged snapshot
+                            let _ = self.force_restore_workdir().await;
                             
                             self.record_operation(Operation::Merge {
                                 source: source.to_string(),
@@ -1312,7 +1503,7 @@ impl Repository {
                     if sh == th {
                         // Both changed to same thing - no conflict
                         let content = source_content.clone().or(target_content.clone()).unwrap_or_default();
-                        let hash = self.repo_store.store_blob(content.as_bytes())?;
+                        let hash = self.store.store_blob(content.as_bytes().to_vec()).await?;
                         merged_files.insert(
                             path.to_string_lossy().to_string(),
                             crate::storage::StagedFile {
@@ -1337,7 +1528,7 @@ impl Repository {
                         } else {
                             // Non-overlapping changes - attempt auto-merge
                             if let Some(merged) = LineDiff::merge_lines(base, ours, theirs) {
-                                let hash = self.repo_store.store_blob(merged.as_bytes())?;
+                                let hash = self.store.store_blob(merged.as_bytes().to_vec()).await?;
                                 merged_files.insert(
                                     path.to_string_lossy().to_string(),
                                     crate::storage::StagedFile {
@@ -1367,10 +1558,10 @@ impl Repository {
                         });
                     }
                 }
-                // File modified in one branch only - use that version
+                // File modified in both branches, same modification
                 (Some(bh), Some(sh), Some(th)) if sh == th && sh != bh => {
                     let content = source_content.clone().unwrap_or_default();
-                    let hash = self.repo_store.store_blob(content.as_bytes())?;
+                    let hash = self.store.store_blob(content.as_bytes().to_vec()).await?;
                     merged_files.insert(
                         path.to_string_lossy().to_string(),
                         crate::storage::StagedFile {
@@ -1381,10 +1572,10 @@ impl Repository {
                         },
                     );
                 }
-                // File modified in source only
-                (_, Some(sh), None) if base_hash.as_ref() != Some(sh) => {
+                // File modified in source only (target unchanged)
+                (Some(bh), Some(sh), Some(th)) if sh != bh && th == bh => {
                     if let Some(content) = source_content {
-                        let hash = self.repo_store.store_blob(content.as_bytes())?;
+                        let hash = self.store.store_blob(content.as_bytes().to_vec()).await?;
                         merged_files.insert(
                             path.to_string_lossy().to_string(),
                             crate::storage::StagedFile {
@@ -1396,16 +1587,46 @@ impl Repository {
                         );
                     }
                 }
-                // File modified in target only
-                (_, None, Some(th)) if base_hash.as_ref() != Some(th) => {
+                // File modified in target only (source unchanged)
+                (Some(bh), Some(sh), Some(th)) if th != bh && sh == bh => {
                     if let Some(content) = target_content {
-                        let hash = self.repo_store.store_blob(content.as_bytes())?;
+                        let hash = self.store.store_blob(content.as_bytes().to_vec()).await?;
                         merged_files.insert(
                             path.to_string_lossy().to_string(),
                             crate::storage::StagedFile {
                                 path: (*path).clone(),
                                 blob_hash: hash,
                                 status: crate::storage::StagedStatus::Modified,
+                                staged_at: Utc::now(),
+                            },
+                        );
+                    }
+                }
+                // File only in source (not in base or target)
+                (None, Some(_), None) => {
+                    if let Some(content) = source_content {
+                        let hash = self.store.store_blob(content.as_bytes().to_vec()).await?;
+                        merged_files.insert(
+                            path.to_string_lossy().to_string(),
+                            crate::storage::StagedFile {
+                                path: (*path).clone(),
+                                blob_hash: hash,
+                                status: crate::storage::StagedStatus::Added,
+                                staged_at: Utc::now(),
+                            },
+                        );
+                    }
+                }
+                // File only in target (not in base or source)
+                (None, None, Some(_)) => {
+                    if let Some(content) = target_content {
+                        let hash = self.store.store_blob(content.as_bytes().to_vec()).await?;
+                        merged_files.insert(
+                            path.to_string_lossy().to_string(),
+                            crate::storage::StagedFile {
+                                path: (*path).clone(),
+                                blob_hash: hash,
+                                status: crate::storage::StagedStatus::Added,
                                 staged_at: Utc::now(),
                             },
                         );
@@ -1418,8 +1639,8 @@ impl Repository {
                         conflicts.push(ConflictFile {
                             path: path.to_string_lossy().to_string(),
                             base: base_content,
-                            ours: source_content,
-                            theirs: target_content,
+                            ours: target_content,
+                            theirs: source_content,
                         });
                     }
                 }
@@ -1548,12 +1769,14 @@ impl Repository {
         file_path: &str,
         resolution: ConflictResolution,
     ) -> Result<()> {
+        // Get effective branch BEFORE acquiring write lock to avoid deadlock
+        let effective_branch = self.get_effective_branch().await?;
+        
         let mut inner = self.inner.write();
         
         if let Some(mut merge_state) = inner.merge_state.take() {
             // Find the conflict
             if let Some(conflict) = merge_state.conflicts.iter_mut().find(|c| c.path == file_path) {
-                eprintln!("DEBUG resolve: Found conflict for {}", file_path);
                 let content = match resolution {
                     ConflictResolution::Ours => conflict.ours.clone(),
                     ConflictResolution::Theirs => conflict.theirs.clone(),
@@ -1562,17 +1785,18 @@ impl Repository {
                 };
 
                 if let Some(c) = content {
-                    let hash = self.repo_store.store_blob(c.as_bytes())?;
+                    let hash = self.store.store_blob(c.as_bytes().to_vec()).await?;
                     let path = PathBuf::from(file_path);
                     
-                    // Write resolved content to working directory (project root)
-                    let full_path = self.path.join(&path);
+                    // Write resolved content to working directory (use get_workdir() for virtual branches)
+                    let workdir = self.get_workdir();
+                    let full_path = workdir.join(&path);
                     if let Some(parent) = full_path.parent() {
                         std::fs::create_dir_all(parent)?;
                     }
                     std::fs::write(&full_path, c.as_bytes())?;
                     
-                    let effective_branch = self.get_effective_branch().await?;
+                    // Use effective_branch obtained before acquiring lock
                     let mut staged = self.repo_store.load_branch_staging(&effective_branch)?;
                     staged.insert(
                         file_path.to_string(),
@@ -1826,7 +2050,7 @@ impl Repository {
         };
 
         match &operation {
-            Operation::Commit { id, branch, message } => {
+            Operation::Commit { id, branch: _, message } => {
                 // Re-commit the same changes using branch-specific staging
                 let effective_branch = self.get_effective_branch().await?;
                 let staged = self.repo_store.load_branch_staging(&effective_branch)?;
@@ -1948,7 +2172,7 @@ impl LineDiff {
         let theirs_changes = Self::find_changed_positions_lcs(&base_lines, &theirs_lines, &lcs_theirs);
 
         // Check for actual conflicts using LCS-based alignment
-        let has_conflict = Self::has_real_conflict(&base_lines, &ours_lines, &theirs_lines, &lcs, &lcs_theirs);
+        let has_conflict = Self::has_real_conflict(&base_lines, &ours_lines, &theirs_lines, &lcs, &lcs_theirs, &ours_changes, &theirs_changes);
 
         LineDiffResult {
             ours_regions: ours_changes,
@@ -2075,6 +2299,8 @@ impl LineDiff {
         theirs: &[&str],
         lcs_ours: &[(usize, usize)],
         lcs_theirs: &[(usize, usize)],
+        ours_regions: &[ChangedRegion],
+        theirs_regions: &[ChangedRegion],
     ) -> bool {
         // Build maps from base index to (ours index, theirs index) using LCS
         let mut base_to_ours: HashMap<usize, usize> = HashMap::new();
@@ -2088,20 +2314,34 @@ impl LineDiff {
             base_to_theirs.insert(*b_idx, *t_idx);
         }
 
-        // For each base line that exists in both LCS tables,
-        // check if both branches modified the "same" line
+        // Check 1: For each base line that exists in both LCS tables,
+        // check if both branches modified the "same" line differently
         for (&b_idx, &o_idx) in &base_to_ours {
             if let Some(&t_idx) = base_to_theirs.get(&b_idx) {
-                // Both branches have this base line - check if they modified it differently
                 let base_line = base.get(b_idx);
                 let ours_line = ours.get(o_idx);
                 let theirs_line = theirs.get(t_idx);
 
-                // If base changed in both branches, check for conflict
                 if base_line != ours_line && base_line != theirs_line {
-                    // Both changed this line
                     if ours_line != theirs_line {
-                        return true; // Real conflict!
+                        return true;
+                    }
+                }
+            }
+        }
+
+        // Check 2: Check if modified regions overlap
+        // If both branches modified the same region (overlapping lines), it's a conflict
+        for o_region in ours_regions {
+            for t_region in theirs_regions {
+                // Check if regions overlap
+                if o_region.start < t_region.end && t_region.start < o_region.end {
+                    // Regions overlap - check if the content is the same
+                    let o_lines: Vec<&str> = ours[o_region.start..o_region.end.min(ours.len())].to_vec();
+                    let t_lines: Vec<&str> = theirs[t_region.start..t_region.end.min(theirs.len())].to_vec();
+                    
+                    if o_lines != t_lines {
+                        return true; // Overlapping regions with different content = conflict!
                     }
                 }
             }
@@ -2181,7 +2421,7 @@ impl LineDiff {
 
     /// Perform three-way merge using LCS alignment
     fn three_way_merge_with_lcs(
-        base: &[&str],
+        _base: &[&str],
         ours: &[&str],
         theirs: &[&str],
         lcs_ours: &[(usize, usize)],

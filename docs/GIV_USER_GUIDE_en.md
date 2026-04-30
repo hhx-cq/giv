@@ -151,10 +151,10 @@ giv branch delete feature-branch --force
 
 ```bash
 # Merge branch into current branch
-giv merge feature-branch
+giv merge --source feature-branch
 
-# Specify target branch
-giv merge feature-branch --into main
+# Specify target branch (cross-branch merge)
+giv merge --source feature-branch --into main
 ```
 
 ### 4.2 Merge Types / 合并类型
@@ -191,11 +191,14 @@ When conflicts occur during merge, Giv will:
 ### 5.2 Resolve Conflicts / 解决冲突
 
 ```bash
-# Resolve using "ours" (current branch) version
-giv merge feature-branch --resolve conflicting-file.txt --strategy ours
+# Resolve all conflicts using "ours" (current branch) version
+giv merge --resolve ours --source feature-branch --into main
 
-# Resolve using "theirs" (source branch) version
-giv merge feature-branch --resolve conflicting-file.txt --strategy theirs
+# Resolve all conflicts using "theirs" (source branch) version
+giv merge --resolve theirs --source feature-branch --into main
+
+# Resolve specific file conflict
+giv merge --resolve-file conflicting-file.txt --strategy ours --source feature-branch --into main
 ```
 
 ### 5.3 Abort Merge / 放弃合并
@@ -409,7 +412,7 @@ giv ai abort <session-id>
 
 ### 8.1 Virtual Branch Concept / 虚拟分支概念
 
-Virtual branches enable file-level isolation using the `-b/--branch` parameter, suitable for single-terminal multi-branch scenarios.
+Virtual branches enable file-level isolation using the `-b/--branch` parameter. Each virtual branch has its own independent staging area and commit history, suitable for multi-branch development scenarios.
 
 ### 8.2 Using Virtual Branches / 使用虚拟分支
 
@@ -428,7 +431,7 @@ giv -b session-a log
 
 ```bash
 # In session-b, merge commits from session-a
-giv -b session-b merge --source session-a
+giv -b session-b merge --source session-a --into session-b
 ```
 
 ### 8.4 Virtual Branch Workflow / 虚拟分支工作流
@@ -441,7 +444,7 @@ giv -b session-a commit -m "Add feature A"
 giv -b session-b commit -m "Add feature B"
 
 # Merge session-a into session-b
-giv -b session-b merge --source session-a
+giv -b session-b merge --source session-a --into session-b
 ```
 
 ### 8.5 Branch Isolation / 分支隔离
@@ -537,9 +540,9 @@ Giv uses virtual branch technology, branch switching is instantaneous with no di
 
 | Command | Description |
 |---------|-------------|
-| `giv merge <branch>` | Merge branch |
-| `giv merge --source <branch>` | Merge from virtual branch |
-| `giv conflict` | View conflicts |
+| `giv merge --source <branch>` | Merge from source branch |
+| `giv merge --source <src> --into <target>` | Cross-branch merge |
+| `giv merge --resolve ours/theirs` | Resolve all conflicts |
 | `giv abort` | Abort merge |
 
 ### Worktree Commands / 工作树命令
@@ -567,7 +570,7 @@ Giv uses virtual branch technology, branch switching is instantaneous with no di
 |---------|-------------|
 | `giv -b <name> status` | View branch status |
 | `giv -b <name> commit -m <msg>` | Commit to branch |
-| `giv -b <name> merge --source <src>` | Merge branch |
+| `giv -b <name> merge --source <src> --into <target>` | Merge branch |
 
 ### Other Commands / 其他命令
 
@@ -578,5 +581,5 @@ Giv uses virtual branch technology, branch switching is instantaneous with no di
 
 ---
 
-*Document Version: v0.4.2*
-*Last Updated: 2026-04-29*
+*Document Version: v0.5.1*
+*Last Updated: 2026-04-30*

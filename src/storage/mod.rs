@@ -190,23 +190,41 @@ impl RepoStore {
     }
 
     /// Get commit history for a specific branch (supports virtual branches)
+    /// Uses DFS to traverse all parents (handles merge commits correctly).
     pub fn get_branch_commit_history(&self, branch_name: &str, limit: usize) -> Result<Vec<Commit>> {
         let branch = self.load_branch(branch_name).ok();
 
         let mut commits = Vec::new();
         let mut visited = std::collections::HashSet::new();
 
-        // Start from branch head
-        let mut current = branch.and_then(|b| b.head).unwrap_or_default();
+        // Start from branch head, use stack for DFS
+        let head = branch.and_then(|b| b.head).unwrap_or_default();
+        if head.is_empty() {
+            return Ok(commits);
+        }
 
-        while !current.is_empty() && commits.len() < limit && !visited.contains(&current) {
+        // Stack of commit IDs to process (DFS order: process first parent first)
+        let mut stack: Vec<String> = vec![head];
+
+        while !stack.is_empty() && commits.len() < limit {
+            let current = stack.pop().unwrap();
+
+            if visited.contains(&current) {
+                continue;
+            }
             visited.insert(current.clone());
 
             if let Ok(commit) = self.load_commit(&current) {
                 commits.push(commit.clone());
-                current = commit.parents.first().cloned().unwrap_or_default();
-            } else {
-                break;
+
+                // Push parents in reverse order so first parent is processed first (DFS)
+                let mut parents: Vec<String> = commit.parents.clone();
+                parents.reverse();
+                for parent in parents {
+                    if !visited.contains(&parent) && !parent.is_empty() {
+                        stack.push(parent);
+                    }
+                }
             }
         }
 

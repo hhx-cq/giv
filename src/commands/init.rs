@@ -28,7 +28,6 @@ pub async fn execute(path: Option<std::path::PathBuf>) -> Result<()> {
         p
     } else {
         let cwd = get_working_directory();
-        eprintln!("DEBUG: Using working_dir = {:?}", cwd);
         cwd
     };
 

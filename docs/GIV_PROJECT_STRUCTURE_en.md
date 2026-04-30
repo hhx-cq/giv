@@ -46,11 +46,12 @@ Giv provides two layers of isolation:
 
 ### 2.1 Virtual Branch / 虚拟分支
 
-Virtual Branch is Giv's core innovation:
-- **File-level Isolation**: Different branches can modify different parts of the same file
-- **Zero-cost Creation**: Based on Copy-on-Write (COW)
-- **Instant Switching**: Millisecond-level branch switching, no disk operations
-- **Auto-merge**: Smart merge suggestions when conflicts occur
+Virtual Branch is Giv's core innovation, using CLI parameters for file-level isolation:
+- **File-level Isolation**: Use `-b/--branch` parameter to specify branch, each branch has independent staging area and commit history
+- **Command Line Parameter**: Operate on specific branch via `giv -b <branch>`
+- **Zero-cost Creation**: Branch metadata created automatically, no manual initialization needed
+- **Native Multi-terminal Support**: Different terminals use different `-b` parameters for concurrent work
+- **Smart Merge**: Supports cross-branch merging with intelligent conflict resolution
 
 ### 2.2 Worktree / 工作树
 
@@ -322,7 +323,7 @@ repository/
 
 - [x] CLI `-b/--branch` parameter support
 - [x] Virtual branch commit isolation
-- [x] Cross-branch merge (`--source`)
+- [x] Cross-branch merge (`--source` and `--into`)
 - [x] Branch commit history tracking
 - [x] Auto-create branch when specified
 - [x] `--cwd` working directory option
@@ -360,11 +361,12 @@ repository/
 
 | Feature | Virtual Branch | Worktree |
 |---------|---------------|----------|
-| Isolation Level | File-level | Directory-level |
+| Isolation Level | File-level (independent staging) | Directory-level (independent .giv) |
 | Storage | Shared .giv | Independent .giv |
-| Switching Speed | Millisecond | Requires cd |
-| Multi-terminal | ⚠️ Needs config | ✅ Native support |
-| Use Case | Single-terminal multi-branch | Multi-terminal concurrent |
+| Switching | `-b` parameter | `cd` to worktree |
+| Multi-terminal | ✅ Native support | ✅ Native support |
+| Use Case | Single-terminal multi-branch | Multi-terminal complete isolation |
+| Creation Speed | Fast (auto-create) | Slower (needs .giv init) |
 | Complexity | Low | Medium |
 
 ### Version History
@@ -380,5 +382,6 @@ repository/
 
 ---
 
-*Document Version: v0.5.0*
-*Last Updated: 2026-04-29*
+*Document Version: v0.6.1*
+*Last Updated: 2026-04-30*
+*Update Note: Updated virtual branch description to CLI parameter approach*

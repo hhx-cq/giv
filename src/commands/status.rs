@@ -7,10 +7,11 @@ use crate::error::Result;
 /// Execute status command
 pub async fn execute(virtual_branch: Option<String>) -> Result<()> {
     let repo = Repository::discover().await.context("Failed to discover repository")?;
-    
+
     // Set virtual branch if provided
     if let Some(branch) = virtual_branch {
-        repo.set_virtual_branch(Some(branch));
+        repo.set_virtual_branch(Some(branch.clone()));
+        let _ = repo.setup_virtual_branch_workdir(&branch).await;
     }
 
     let current_branch = repo.get_effective_branch().await?;

@@ -6,6 +6,131 @@
 
 ## 日志日期 / Log Date
 
+**2026-04-30 (星期三)**
+
+---
+
+## 今日完成 / Today's Completed Tasks
+
+### 1. 修复 Merge 命令死锁问题
+
+#### 问题描述
+执行 `giv merge --resolve theirs --source feature --into main` 命令时程序无响应，疑似死锁。
+
+#### 根本原因
+发现两处死锁问题：
+
+1. **`resolve_all_conflicts` 函数**: 获取读锁后调用 `resolve_file_conflict`，后者需要写锁
+2. **`resolve_file_conflict` 函数**: 获取写锁后调用 `get_effective_branch`，后者需要读锁
+
+#### 解决方案
+
+##### 1.1 修改 `resolve_all_conflicts` 函数
+**文件**: `src/commands/merge.rs`
+
+```rust
+// 先收集冲突路径，避免持有读锁时调用需要写锁的方法
+let conflict_paths: Vec<String> = repo.get_merge_state()
+    .map(|state| state.conflicts.iter().map(|c| c.path.clone()).collect())
+    .unwrap_or_default();
+
+// 然后逐个解决冲突
+for path in &conflict_paths {
+    repo.resolve_file_conflict(path, resolution.clone()).await?;
+}
+```
+
+##### 1.2 修改 `resolve_file_conflict` 函数
+**文件**: `src/core/repository.rs`
+
+```rust
+pub async fn resolve_file_conflict(&self, file_path: &str, resolution: ConflictResolution) -> Result<()> {
+    // 在获取写锁之前先获取 effective_branch，避免死锁
+    let effective_branch = self.get_effective_branch().await?;
+    
+    let mut inner = self.inner.write();
+    // ... 后续逻辑使用已获取的 effective_branch
+}
+```
+
+#### 验证结果
+- 合并命令执行时间从无限等待缩短至正常响应
+- 冲突解决功能正常工作
+
+---
+
+### 2. 更新虚拟分支隔离测试文档
+
+#### 修改文件
+`docs/TEST_VIRTUAL_BRANCH_ISOLATION_zh.md`
+
+#### 更新内容
+
+##### 2.1 添加测试 1.9 - 多终端文件隔离与跨分支合并
+
+新增完整的多终端测试场景：
+- 终端1创建虚拟分支 `a`，添加 `a.txt`
+- 终端2创建虚拟分支 `b`，验证文件隔离（看不到 `a.txt`）
+- 终端2添加 `b.txt`
+- 终端1验证看不到 `b.txt`
+- 终端1执行跨分支合并：`giv merge --source a --into b`
+- 验证分支 `b` 包含三个文件：`test.txt`、`a.txt`、`b.txt`
+
+##### 2.2 修正所有测试命令
+
+根据实际 CLI 实现，统一修正测试命令：
+
+| 原命令 | 修正后 |
+|--------|--------|
+| `cd .giv/virtual-branches/session-a` | `giv -b session-a` |
+| `giv merge --source session-a` | `giv merge --source session-a --into session-b` |
+| `giv worktree start session-a` | `giv -b session-a` |
+
+##### 2.3 更新使用速查表
+
+更新文档末尾的使用速查表，展示三种虚拟分支操作方式：
+
+```bash
+# 方式1: 使用 -b 参数（推荐）
+giv -b session-a commit -m "message"
+
+# 方式2: 使用 --branch 参数
+giv --branch session-a commit -m "message"
+
+# 方式3: 使用 --cwd 指定工作目录
+giv --cwd .giv/virtual-branches/session-a commit -m "message"
+```
+
+---
+
+## 统计数据 / Statistics
+
+| 指标 | 数值 |
+|------|------|
+| 修复 Bug 数 | 1 个（死锁问题） |
+| 修改文件数 | 2 个（merge.rs, repository.rs） |
+| 文档更新 | 1 个文档，新增 1 个测试场景 |
+| 测试用例 | 新增 1 个完整测试流程 |
+
+---
+
+## 下一步计划 / Next Steps
+
+1. [ ] 继续监控死锁问题，确保修复彻底
+2. [ ] 添加自动化测试覆盖 merge 命令
+3. [ ] 优化错误提示信息
+
+---
+
+## 历史日志
+
+<details>
+<summary>点击展开历史日志</summary>
+
+---
+
+## 日志日期 / Log Date
+
 **2026-04-29 (星期二)**
 
 ---
@@ -260,6 +385,6 @@ giv --cwd /path/to/repo --help
 
 ---
 
-*日志版本: v0.5.0*
-*最后更新: 2026-04-29*
+*日志版本: v0.5.1*
+*最后更新: 2026-04-30*
 *记录人: AI Assistant*
