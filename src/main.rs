@@ -47,9 +47,14 @@ async fn main() -> Result<()> {
     
     // If -b/--branch is specified, set up and cd into the virtual branch workdir.
     // This ensures each terminal sees its own isolated files.
+    // For shell integration, we output a special marker that shells can parse.
     if let Some(ref branch) = cli.branch {
         if let Ok(repo) = Repository::discover().await {
             let _ = repo.setup_virtual_branch_workdir(branch).await;
+            // Print shell cd instruction for shell integration
+            if let Ok(cwd) = std::env::current_dir() {
+                eprintln!("\x1b]9;9\x1b\\## GIV_CD: {}\x1b]9;9\x1b\\", cwd.to_string_lossy());
+            }
             // setup_virtual_branch_workdir() already cds into the workdir
         }
     }

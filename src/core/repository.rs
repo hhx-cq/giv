@@ -444,23 +444,36 @@ impl Repository {
     pub async fn setup_virtual_branch_workdir(&self, branch_name: &str) -> Result<()> {
         let vbranch_dir = self.path.join(".giv").join("virtual-branches").join(branch_name);
 
-        // Create directory if it doesn't exist
-        if !vbranch_dir.exists() {
-            std::fs::create_dir_all(&vbranch_dir)?;
+        // Always populate from snapshot - clear and recreate if needed
+        if vbranch_dir.exists() {
+            // Remove existing directory to ensure clean state
+            std::fs::remove_dir_all(&vbranch_dir)?;
+        }
+        std::fs::create_dir_all(&vbranch_dir)?;
 
-            // Populate from branch snapshot (only if branch has commits)
-            let snapshot = self.load_branch_snapshot(branch_name).await?;
-            if let Some(ref snap) = snapshot {
-                for file in &snap.files {
-                    let file_path = vbranch_dir.join(&file.path);
-                    if let Some(parent) = file_path.parent() {
-                        std::fs::create_dir_all(parent)?;
-                    }
-                    if let Ok(obj) = self.store.get(&file.blob_id).await {
-                        if let Some(content) = obj.as_blob() {
-                            let _ = std::fs::write(&file_path, content);
-                        }
-                    }
+        // Get snapshot for this branch
+        let snapshot = self.load_branch_snapshot(branch_name).await?;
+        
+        // If branch has no snapshot (new branch), try to get files from parent/main branch
+        let files_to_populate = if let Some(ref snap) = snapshot {
+            snap.files.clone()
+        } else {
+            // Get files from current branch (usually main) as base
+            let current = self.get_current_branch().await?;
+            self.load_branch_snapshot(&current).await?
+                .map(|s| s.files)
+                .unwrap_or_default()
+        };
+
+        // Populate files from snapshot
+        for file in files_to_populate {
+            let file_path = vbranch_dir.join(&file.path);
+            if let Some(parent) = file_path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            if let Ok(obj) = self.store.get(&file.blob_id).await {
+                if let Some(content) = obj.as_blob() {
+                    std::fs::write(&file_path, content)?;
                 }
             }
         }
@@ -469,7 +482,8 @@ impl Repository {
         self.set_workdir(vbranch_dir.clone());
 
         // Also cd the process so the user sees the isolated files
-        let _ = std::env::set_current_dir(&vbranch_dir);
+        std::env::set_current_dir(&vbranch_dir)
+            .map_err(|e| GivError::Other(format!("Failed to cd to virtual branch directory: {}", e)))?;
 
         Ok(())
     }
@@ -807,6 +821,12 @@ impl Repository {
 
         // For virtual branch isolation, load branch-specific staging
         let staged = self.repo_store.load_branch_staging(branch_name)?;
+        
+        // Only return snapshot if there are actual staged files
+        if staged.is_empty() {
+            return Ok(None);
+        }
+        
         let snapshot = Snapshot::from_staged(&*self.store, &staged, None).await?;
         Ok(Some(snapshot))
     }
@@ -877,38 +897,64 @@ impl Repository {
         let effective_branch = self.get_effective_branch().await?;
         let mut staged: HashMap<String, crate::storage::StagedFile> = 
             self.repo_store.load_branch_staging(&effective_branch)?;
-        let branch = self.repo_store.load_branch(&effective_branch).ok();
 
         // Load gitignore patterns
         let gitignore = GitIgnore::from_directory(&self.path);
 
-        let mut previous_files: HashMap<PathBuf, String> = HashMap::new();
-        if let Some(b) = branch {
-            if let Some(head) = &b.head {
-                if let Ok(Some(snapshot)) = self.repo_store.load_snapshot(head) {
-                    for file in snapshot.files {
-                        previous_files.insert(file.path, file.blob_id);
-                    }
-                }
-            }
-        }
-
         // For virtual branch isolation: track files owned by other branches
-        // Only stage files that belong to this branch or are new
+        // Only skip files that were MODIFIED by other branches AFTER this branch diverged
         let all_branches = self.repo_store.list_branches()?;
+        
+        // Find the branch's "divergence point" - the parent of its first commit
+        // Files that existed before this point in other branches should be allowed
+        let branch_commits = self.get_branch_commits(&effective_branch).await?;
+        let branch_parent = branch_commits.first()
+            .and_then(|c| c.parents.first())
+            .cloned();
+        
+        // Build list of files that exist in OTHER branches at/after the divergence point
         let mut files_owned_by_others: HashSet<String> = HashSet::new();
         for b in &all_branches {
             if b.name != effective_branch {
-                if let Some(head) = &b.head {
-                    if let Ok(Some(snapshot)) = self.repo_store.load_snapshot(head) {
-                        for file in &snapshot.files {
-                            files_owned_by_others.insert(file.path.to_string_lossy().to_string());
+                if let Some(_head) = &b.head {
+                    // Get all commits for this branch
+                    let other_commits = self.get_branch_commits(&b.name).await?;
+                    
+                    // Collect files from commits AFTER the divergence point
+                    let mut include_commits = false;
+                    for commit in &other_commits {
+                        // Start including commits once we reach/pass the divergence point
+                        if branch_parent.as_ref().map_or(false, |bp| commit.id == *bp || commit.parents.contains(bp)) {
+                            include_commits = true;
+                        }
+                        if include_commits {
+                            if let Some(tree_id) = &commit.tree_id {
+                                if let Ok(Some(snapshot)) = self.repo_store.load_snapshot(tree_id) {
+                                    for file in &snapshot.files {
+                                        files_owned_by_others.insert(file.path.to_string_lossy().to_string());
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
         }
         
+        // Load files from current branch's complete history (for Modified vs Added detection)
+        let mut previous_files: HashSet<PathBuf> = HashSet::new();
+        let mut previous_files_map: HashMap<PathBuf, String> = HashMap::new();
+        for commit in &branch_commits {
+            if let Some(tree_id) = &commit.tree_id {
+                if let Ok(Some(snapshot)) = self.repo_store.load_snapshot(tree_id) {
+                    for file in snapshot.files {
+                        previous_files.insert(file.path.clone());
+                        // Only update map if not already present (keep earliest version)
+                        previous_files_map.entry(file.path).or_insert(file.blob_id);
+                    }
+                }
+            }
+        }
         let workdir = self.get_workdir();
         let inside_vb = workdir.to_string_lossy().contains("virtual-branches");
         for entry in WalkDir::new(&workdir)
@@ -939,7 +985,7 @@ impl Repository {
                 // Virtual branch isolation: skip files owned by other branches
                 // (unless this branch already has this file in its history)
                 if files_owned_by_others.contains(&path_str) {
-                    if !previous_files.contains_key(&relative) {
+                    if !previous_files.contains(&relative) {
                         continue; // File belongs to another branch
                     }
                 }
@@ -947,7 +993,7 @@ impl Repository {
                 let content = std::fs::read(path)?;
                 let blob_hash = self.store.store_blob(content).await?;
 
-                let status = if let Some(old_hash) = previous_files.get(&relative) {
+                let status = if let Some(old_hash) = previous_files_map.get(&relative) {
                     if *old_hash == blob_hash {
                         continue;
                     }
@@ -1604,13 +1650,12 @@ impl Repository {
                 }
                 // File only in source (not in base or target)
                 (None, Some(_), None) => {
-                    if let Some(content) = source_content {
-                        let hash = self.store.store_blob(content.as_bytes().to_vec()).await?;
+                    if let Some(entry) = source_entry {
                         merged_files.insert(
                             path.to_string_lossy().to_string(),
                             crate::storage::StagedFile {
                                 path: (*path).clone(),
-                                blob_hash: hash,
+                                blob_hash: entry.blob_id.clone(),
                                 status: crate::storage::StagedStatus::Added,
                                 staged_at: Utc::now(),
                             },
@@ -1619,13 +1664,12 @@ impl Repository {
                 }
                 // File only in target (not in base or source)
                 (None, None, Some(_)) => {
-                    if let Some(content) = target_content {
-                        let hash = self.store.store_blob(content.as_bytes().to_vec()).await?;
+                    if let Some(entry) = target_entry {
                         merged_files.insert(
                             path.to_string_lossy().to_string(),
                             crate::storage::StagedFile {
                                 path: (*path).clone(),
-                                blob_hash: hash,
+                                blob_hash: entry.blob_id.clone(),
                                 status: crate::storage::StagedStatus::Added,
                                 staged_at: Utc::now(),
                             },

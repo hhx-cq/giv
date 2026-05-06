@@ -28,15 +28,33 @@
 ```
 
 **使用方式**：
-```bash
-# 方式1：cd 到虚拟分支目录
+```powershell
+# 方式1：cd 到虚拟分支目录（推荐）
 cd .giv/virtual-branches/session-a
 giv status
 giv commit -m "session-a work"
 
-# 方式2：使用 --cwd 参数
+# 方式2：使用 --cwd 参数（不切换当前目录）
 giv --cwd .giv/virtual-branches/session-a status
 ```
+
+**Shell 集成（自动 cd）**：
+
+如果使用 PowerShell，可以配置一个 `giv` 函数来自动切换目录：
+
+```powershell
+# 将以下内容添加到 PowerShell profile (~/.config/powershell/Microsoft.PowerShell_profile.ps1)
+function giv {
+    $output = & D:\giv\target\release\giv.exe @args 2>&1
+    $cdMatch = $output | Select-String -Pattern '## GIV_CD: (.+)' | ForEach-Object { $_.Matches.Groups[1].Value }
+    if ($cdMatch) {
+        Set-Location $cdMatch
+    }
+    $output | Select-String -Pattern '^((?!## GIV_CD:).)*$' | ForEach-Object { $_.Line }
+}
+```
+
+配置后，`giv -b session-a status` 会自动切换到虚拟分支目录。
 
 ### 工作树隔离
 通过物理目录实现完全隔离，每个工作树有独立的 `.giv` 存储。
@@ -76,12 +94,15 @@ giv commit -m "Initial commit"
 ### 测试 1.3：创建并使用 session-a 虚拟分支
 
 ```powershell
-# 方式1：使用 -b 参数创建并进入虚拟分支（推荐）
+# 使用 -b 参数创建虚拟分支（仅创建，不会自动切换目录）
 giv -b session-a status
 # 这会：
 # 1. 创建 session-a 分支（基于当前分支）
 # 2. 创建 .giv/virtual-branches/session-a/ 工作目录
-# 3. 自动切换到该工作目录
+# 3. 输出 GIV_CD 序列（需配置 shell 集成才能自动 cd）
+
+# 手动 cd 进入虚拟分支工作目录
+cd .giv/virtual-branches/session-a
 
 # 添加文件到 session-a 工作目录
 echo "Feature A" > feature_a.txt
@@ -97,21 +118,30 @@ Get-ChildItem
 # 预期：README.md + feature_a.txt
 ```
 
-**注意**：虚拟分支工作目录在第一次使用 `giv -b <branch>` 时自动创建。创建后可以通过 `cd` 直接进入：
+**提示**：如果配置了 shell 集成函数，`giv -b session-a` 会自动 cd 到虚拟分支目录。
 
 ```powershell
-# 方式2：创建后通过 cd 进入（适用于已创建的虚拟分支）
-cd .giv/virtual-branches/session-a
-giv status
+# 如果已配置 shell 集成，可以直接使用：
+giv -b session-a status
+# 自动进入虚拟分支目录
+```
 ```
 
 ### 测试 1.4：创建并使用 session-b 虚拟分支（验证隔离）
 
 ```powershell
-# 返回仓库根目录，创建 session-b 虚拟分支
+# 返回仓库根目录（使用绝对路径或确保当前在仓库根目录）
+# 方法1: 使用绝对路径
+cd D:\giv-virtual-test
+
+# 方法2: 如果当前在 .giv/virtual-branches/session-a/
 cd ../../..
+
+# 创建 session-b 虚拟分支（需要手动 cd 进入工作目录）
 giv -b session-b status
-# 这会创建 session-b 分支并切换到其工作目录
+
+# 手动 cd 进入虚拟分支工作目录
+cd .giv/virtual-branches/session-b
 
 # 查看状态（应该显示 On branch session-b，且工作区干净）
 giv status
@@ -132,28 +162,30 @@ Get-ChildItem
 ### 测试 1.5：往返验证隔离
 
 ```powershell
-# 通过 cd 方式返回 session-a 工作目录（已创建的虚拟分支）
-cd ../../.giv/virtual-branches/session-a
+# 返回仓库根目录
+cd D:\giv-virtual-test
 
-# 验证 session-a 未受影响
-giv status
+# 切换到 session-a（需要手动 cd 进入虚拟分支目录）
+cd .giv/virtual-branches/session-a
 Get-ChildItem
 # 预期：README.md + feature_a.txt（没有 feature_b.txt）
 
-# 通过 cd 方式进入 session-b 工作目录
-cd ../session-b
-
-# 验证 session-b 未受影响
-giv status
+# 切换到 session-b（需要手动 cd）
+cd D:/giv-virtual-test/.giv/virtual-branches/session-b
 Get-ChildItem
 # 预期：README.md + feature_b.txt（没有 feature_a.txt）
+
+# 或从任意位置使用 --cwd 参数（无需切换目录）
+cd D:\giv-virtual-test
+giv --cwd .giv/virtual-branches/session-a status
+giv --cwd .giv/virtual-branches/session-b status
 ```
 
 ### 测试 1.6：使用 --cwd 参数（不切换目录）
 
 ```powershell
 # 返回仓库根目录
-cd ../..
+cd D:\giv-virtual-test
 
 # 使用 --cwd 参数操作 session-a（自动检测虚拟分支）
 giv --cwd .giv/virtual-branches/session-a status
@@ -182,65 +214,14 @@ Get-ChildItem .giv/virtual-branches/session-b/
 # 预期：README.md + feature_a.txt + feature_b.txt
 ```
 
-### 测试 1.8：多终端并发测试
+### 测试 1.8：多终端并发测试与跨分支合并
 
-**终端1 操作**：
-```powershell
-# 进入仓库根目录
-cd giv-virtual-test
-
-# 使用 -b 参数进入 session-a 虚拟分支（已存在，直接切换）
-giv -b session-a status
-
-# 添加终端1专属文件
-echo "Terminal 1 work" > terminal1.txt
-giv commit -m "Terminal 1 work"
-
-# 验证文件列表
-Get-ChildItem
-# 预期：README.md + feature_a.txt + terminal1.txt（没有 terminal2.txt）
-```
-
-**终端2 操作**（新开终端窗口）：
-```powershell
-# 进入同一仓库
-cd giv-virtual-test
-
-# 使用 -b 参数进入 session-b 虚拟分支
-giv -b session-b status
-
-# 添加终端2专属文件
-echo "Terminal 2 work" > terminal2.txt
-giv commit -m "Terminal 2 work"
-
-# 验证文件列表（注意：由于之前合并过，session-b 已有 feature_a.txt）
-Get-ChildItem
-# 预期：README.md + feature_a.txt + feature_b.txt + terminal2.txt（没有 terminal1.txt）
-```
-
-**验证隔离性**：
-```powershell
-# 终端1：验证看不到终端2的文件
-giv -b session-a status
-Get-ChildItem
-# 预期：README.md + feature_a.txt + terminal1.txt（没有 terminal2.txt！）
-
-# 终端2：验证看不到终端1的文件
-giv -b session-b status
-Get-ChildItem
-# 预期：README.md + feature_a.txt + feature_b.txt + terminal2.txt（没有 terminal1.txt！）
-```
-
-### 测试 1.9：文件级隔离与跨分支合并测试
-
-**测试目标**：验证虚拟分支的文件级隔离（真实文件目录隔离）和跨分支合并功能。
+**测试目标**：验证虚拟分支的多终端隔离和跨分支合并功能。
 
 **场景描述**：
 - 两个终端同时操作同一个仓库的不同虚拟分支
 - 每个虚拟分支有独立的文件系统视图
 - 分支 A 的修改通过 merge 合并到分支 B
-
-**测试步骤**：
 
 #### 步骤 1：创建测试环境（终端1或终端2执行）
 
@@ -264,14 +245,16 @@ Get-ChildItem
 #### 步骤 2：终端1创建虚拟分支 a
 
 ```powershell
-# 终端1：在仓库根目录使用 -b 参数创建并进入虚拟分支 a
+# 终端1：在仓库根目录使用 -b 参数创建虚拟分支 a
 cd test
 giv -b a status
 # 这会：
 # 1. 创建分支 a（基于 main）
 # 2. 创建 .giv/virtual-branches/a/ 工作目录
 # 3. 从 main 的快照填充文件（test.txt）
-# 4. 自动切换到该工作目录
+
+# 手动 cd 进入虚拟分支工作目录
+cd .giv/virtual-branches/a
 
 # 验证当前分支
 giv status
@@ -293,10 +276,13 @@ Get-ChildItem
 #### 步骤 3：终端2创建虚拟分支 b
 
 ```powershell
-# 终端2：新开终端，进入同一仓库，使用 -b 参数创建并进入虚拟分支 b
+# 终端2：新开终端，进入同一仓库，使用 -b 参数创建虚拟分支 b
 cd test
 giv -b b status
-# 这会创建分支 b 并切换到其工作目录
+# 这会创建分支 b
+
+# 手动 cd 进入虚拟分支工作目录
+cd .giv/virtual-branches/b
 
 # 验证当前分支
 giv status
@@ -320,15 +306,19 @@ Get-ChildItem
 ```powershell
 # 终端1：验证分支 a 未受分支 b 影响
 cd test
-giv -b a status
+cd .giv/virtual-branches/a
 Get-ChildItem
 # 预期：test.txt + a.txt（没有 b.txt！）
 
 # 终端2：验证分支 b 未受分支 a 影响
 cd test
-giv -b b status
+cd .giv/virtual-branches/b
 Get-ChildItem
 # 预期：test.txt + b.txt（没有 a.txt！）
+
+# 或使用 --cwd 参数验证
+giv --cwd .giv/virtual-branches/a status
+giv --cwd .giv/virtual-branches/b status
 ```
 
 #### 步骤 5：终端2将分支 a 的修改合并到分支 b
@@ -336,7 +326,7 @@ Get-ChildItem
 ```powershell
 # 终端2：在分支 b 中合并分支 a
 cd test
-giv -b b status
+cd .giv/virtual-branches/b
 giv merge --source a --into b
 
 # 验证合并结果
@@ -353,7 +343,7 @@ giv log
 ```powershell
 # 终端1：验证分支 a 仍然独立
 cd test
-giv -b a status
+cd .giv/virtual-branches/a
 Get-ChildItem
 # 预期：test.txt + a.txt（仍然没有 b.txt！）
 
@@ -646,10 +636,12 @@ rmdir /s /q test
 
 ---
 
-*测试文档版本: v3.2*
+*测试文档版本: v3.4*
 *创建日期: 2026-04-28*
-*更新日期: 2026-04-30*
-*更新说明: 
+*更新日期: 2026-05-06*
+*更新说明:
 - 更新为新的"独立工作目录"方案 (v3.0)
 - 新增测试 1.9：文件级隔离与跨分支合并测试 (v3.1)
-- 修正测试命令：使用 `-b <branch>` 参数创建/进入虚拟分支 (v3.2)*
+- 修正测试命令：使用 `-b <branch>` 参数创建/进入虚拟分支 (v3.2)
+- 修正所有测试中的操作流程：明确 `giv -b` 不会自动切换目录，需要手动 cd (v3.3)
+- 合并测试 1.8 和 1.9 为一个综合测试 (v3.4)*
