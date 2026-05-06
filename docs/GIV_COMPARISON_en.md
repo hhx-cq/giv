@@ -122,12 +122,14 @@ Giv's unique value is providing both **Virtual Branches** and **Worktrees** isol
 
 | Aspect | Git Worktree | Giv |
 |--------|--------------|-----|
-| Working Directory | Physical copy | Virtual mapping + Physical directory |
-| Storage | Shared Git database | Independent .giv storage |
-| Switching Speed | Slow (disk operations) | Millisecond (virtual) / Instant (physical) |
-| Space Usage | Large (full copy) | Zero overhead (virtual) / Small (physical) |
-| Commit History | Shared | Can be shared or independent |
+| Working Directory | Physical copy | Physical copy (from snapshot) |
+| Storage | Shared `.git/` database | Independent `.giv/` storage |
+| Switching | `git checkout` | `cd` command |
+| Switching Speed | Slow (disk operations) | Slow (disk operations) |
+| Space Usage | Large (full copy) | Large (full copy) |
+| Commit History | Tied to branches | Each worktree independent |
 | AI Scenario | Not supported | Native support |
+| Initial Files | Tied to branch state | Copied from base branch snapshot |
 
 ---
 
@@ -152,7 +154,8 @@ Giv Worktree is based on Git Worktree concept but more powerful, with each workt
 |--------|--------------|--------------|
 | Storage | `.git/` shared | `.giv/` independent |
 | Commit History | Tied to branches | Each worktree independent |
-| Switching | Requires git checkout | cd command |
+| Switching | `git checkout` | `cd` command |
+| Initial Content | Tied to branch state | Copied from base branch snapshot |
 | Multi-terminal | Needs remote repo | Completely local isolation |
 | AI Sessions | Not supported | Native integration |
 
@@ -181,27 +184,27 @@ giv commit -m "Implement login"
 
 ### 6.1 Core Features Comparison / 核心功能对比
 
-| Feature | Git | Jujutsu | GitButler | Git Worktree | Giv |
-|---------|-----|---------|-----------|--------------|-----|
-| Branch Management | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Commit History | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Merge Function | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Conflict Resolution | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Undo/Redo | ❌ | ✅ | ✅ | ❌ | ✅ |
-| Virtual Branches | ❌ | ❌ | ✅ | ❌ | ✅ |
-| Worktrees | ❌ | ❌ | ❌ | ✅ | ✅ |
-| Instant Switching | ❌ | ✅ | ✅ | ❌ | ✅ |
-| AI Sessions | ❌ | ❌ | ❌ | ❌ | ✅ |
+| Feature | Git | Jujutsu | GitButler | Git Worktree | Giv Virtual Branch | Giv Worktree |
+|---------|-----|---------|-----------|--------------|--------------------|--------------|
+| Branch Management | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Commit History | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Merge Function | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Conflict Resolution | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Undo/Redo | ❌ | ✅ | ✅ | ❌ | ✅ | ✅ |
+| Virtual Branches | ❌ | ❌ | ✅ | ❌ | ✅ | ❌ |
+| Worktrees | ❌ | ❌ | ❌ | ✅ | ❌ | ✅ |
+| Instant Switching | ❌ | ✅ | ✅ | ❌ | ✅ | ❌ |
+| AI Sessions | ❌ | ❌ | ❌ | ❌ | ✅ | ✅ |
 
 ### 6.2 Isolation Mechanism Comparison / 隔离机制对比
 
-| Isolation Level | Git | Jujutsu | GitButler | Git Worktree | Giv |
-|----------------|-----|---------|-----------|--------------|-----|
-| Branch-level | ✅ | ✅ | ✅ | ✅ | ✅ |
-| File-level | ❌ | ⚠️ | ✅ | ❌ | ✅ |
-| Directory-level | ❌ | ❌ | ❌ | ✅ | ✅ |
-| Multi-terminal | ❌ | ❌ | ⚠️ | ⚠️ | ✅ |
-| AI Session | ❌ | ❌ | ❌ | ❌ | ✅ |
+| Isolation Level | Git | Jujutsu | GitButler | Git Worktree | Giv Virtual Branch | Giv Worktree |
+|----------------|-----|---------|-----------|--------------|--------------------|--------------|
+| Branch-level | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| File-level | ❌ | ⚠️ | ✅ | ❌ | ✅ | ✅ |
+| Directory-level | ❌ | ❌ | ❌ | ✅ | ❌ | ✅ |
+| Multi-terminal | ❌ | ❌ | ⚠️ | ⚠️ | ❌ | ✅ |
+| AI Session | ❌ | ❌ | ❌ | ❌ | ✅ | ✅ |
 
 ### 6.3 Technical Features Comparison / 技术特性对比
 
@@ -216,15 +219,15 @@ giv commit -m "Implement login"
 
 ### 6.4 Use Case Comparison / 使用场景对比
 
-| Scenario | Git | Jujutsu | GitButler | Giv |
-|----------|-----|---------|-----------|-----|
-| Single Developer | ✅ | ✅ | ✅ | ✅ |
-| Team Collaboration | ✅ | ✅ | ✅ | ✅ |
-| Multiple AI Sessions | ❌ | ❌ | ❌ | ✅ |
-| Multi-terminal Concurrent | ⚠️ | ❌ | ⚠️ | ✅ |
-| Large Codebase | ✅ | ✅ | ❌ | ✅ |
-| GUI Required | ✅ | ❌ | ✅ | ❌ |
-| Fast Branch Switching | ❌ | ✅ | ✅ | ✅ |
+| Scenario | Git | Jujutsu | GitButler | Giv Virtual Branch | Giv Worktree |
+|----------|-----|---------|-----------|---------------------|--------------|
+| Single Developer | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Team Collaboration | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Multiple AI Sessions | ❌ | ❌ | ❌ | ✅ | ✅ |
+| Multi-terminal Concurrent | ❌ | ❌ | ⚠️ | ❌ | ✅ |
+| Large Codebase | ✅ | ✅ | ❌ | ✅ | ⚠️ |
+| GUI Required | ✅ | ❌ | ✅ | ❌ | ❌ |
+| Fast Branch Switching | ❌ | ✅ | ✅ | ✅ | ❌ |
 
 ---
 
@@ -241,8 +244,8 @@ Giv is a version control system designed specifically for AI-assisted developmen
 
 - **AI-Specific**: First VCS optimized for AI Agent scenarios
 - **Dual Isolation**: Virtual branches + Worktrees for different scenarios
-- **Zero Overhead**: Virtual branch technology, no disk copying
-- **Instant Switching**: Millisecond-level branch switching
+- **Virtual Branches**: Zero overhead, instant switching, suitable for single-terminal multi-branch
+- **Worktrees**: Complete physical isolation, suitable for true multi-terminal concurrent
 - **Fully Open Source**: Community-driven development
 
 ### 7.3 Relationship with Existing Tools / 与现有工具的关系
@@ -266,7 +269,7 @@ Giv is a version control system designed specifically for AI-assisted developmen
                    ┌───────────────┐
                    │     Giv       │
                    │  (AI-First)   │
-                   │ Dual Isolation │
+                   │ Dual Isolation│
                    └───────────────┘
 ```
 
@@ -278,8 +281,9 @@ Giv is a version control system designed specifically for AI-assisted developmen
 | Better branch experience | Jujutsu |
 | GUI-based multi-branch | GitButler |
 | Multiple working directories | Git Worktree |
-| AI Agent multi-session | **Giv (Virtual Branches)** |
+| AI Agent single-terminal multi-branch | **Giv (Virtual Branches)** |
 | Multi-terminal true concurrent | **Giv (Worktrees)** |
+| Large codebase multi-terminal | ⚠️ Caution (high space overhead) |
 
 ### 7.5 Future Outlook / 未来展望
 
@@ -300,5 +304,5 @@ Giv's design enables:
 
 ---
 
-*Document Version: v0.5.1*
+*Document Version: v0.5.3*
 *Last Updated: 2026-04-30*
